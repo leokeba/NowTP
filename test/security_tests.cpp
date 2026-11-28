@@ -258,6 +258,38 @@ TEST(secure_refuses_unkeyed_and_wrong_key) {
     CHECK(rig.net.engine(b).stats().authRejected >= 2u);
 }
 
+// A key change on a running link: what the old key sealed is a forgery now,
+// and the new key works once the epoch is proved again under it.
+TEST(secure_set_key_on_a_running_link) {
+    SecureRig rig;
+    size_t a = rig.add(testKey()), b = rig.add(testKey());
+    Inbox inbox;
+    rig.net.engine(b).listen(1, inbox.handler());
+    CHECK(rig.sendWait(a, b, 1, pattern(40), reliable()) == Status::Ok);
+
+    auto newKey = testKey(0x7E);
+    CHECK(rig.sec[a]->setKey(newKey.data(), 5) == Status::InvalidArgument);  // shorter than kMinKey
+    CHECK(rig.sec[a]->setKey(newKey.data(), newKey.size()) == Status::Ok);
+    CHECK(rig.sec[b]->setKey(newKey.data(), newKey.size()) == Status::Ok);
+    CHECK(rig.sec[a]->key() == newKey);
+    CHECK(rig.sec[b]->key() == newKey);
+
+    // A frame sealed with the old key is a forgery now.
+    std::vector<uint8_t> old = rig.lastFrame(a, 1);
+    old[3] ^= 0x55;  // a fresh id: not a duplicate
+    rig.net.inject(b, rig.net.mac(a), old);
+    rig.net.run(200);
+    CHECK_EQ(inbox.messages.size(), 1u);
+    CHECK(rig.sec[b]->counters().forgeriesRejected >= 1u);
+
+    // The new key works: a proves its epoch again under it.
+    auto msg = pattern(41, 3);
+    CHECK(rig.sendWait(a, b, 1, msg, reliable()) == Status::Ok);
+    CHECK_EQ(inbox.messages.size(), 2u);
+    CHECK(inbox.messages[1] == msg);
+    CHECK(inbox.meta[1].authenticated);
+}
+
 // Reassembly checks the tag only once a message is complete, so it must not
 // hand its memory to whoever claims a large message.
 TEST(secure_reassembly_bounds_unverified_senders) {
