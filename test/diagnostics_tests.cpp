@@ -328,6 +328,74 @@ TEST(diag_rejects_oversized_burst_requests) {
     CHECK_EQ(rig.net.log.size(), before);  // no reply, no burst
 }
 
+// A burst whose frames stay in flight past the 30 s safety net: nextTick()
+// must name that moment, no later. Since v0.7.2 the NowTP task sleeps until
+// the earliest deadline its parts name; a late one makes the device miss it.
+TEST(diag_burst_safety_net_deadline) {
+    DiagRig rig;
+    // b's driver holds every frame in its queue for 40 s, and its engine must
+    // not give up on them (frame sent report, message timeout) before the net
+    // does: raise both of its send deadlines past 30 s.
+    Config cfg;
+    cfg.sendTimeoutMs = 60000;
+    cfg.frameSentTimeoutMs = 60000;
+    size_t a = rig.add();
+    size_t b = rig.add("", cfg);
+    rig.net.node(b).txQueueMs = 40000;
+
+    // Idle: no burst, nothing due.
+    Deadline idle(rig.net.now());
+    rig.diag[b]->nextTick(idle);
+    CHECK(!idle.set());
+
+    uint32_t t = rig.net.now();
+    // A burst request from a: one step at 54 Mbps and 10 dBm, four frames.
+    std::vector<uint8_t> payload = {
+        4,                            // kBurstRequest (private enum)
+        7, 0,                         // session
+        0,                            // attempt
+        4,                            // perStep
+        1,                            // nSteps
+        static_cast<uint8_t>(PhyRate::G54M), 40,  // rate, power in quarter dBm (10 dBm)
+    };
+    wire::Header h;
+    h.port = kDiagnosticsPort;
+    std::vector<uint8_t> f(wire::kCommonHeaderSize);
+    wire::encodeHeader(h, f.data());
+    f.insert(f.end(), payload.begin(), payload.end());
+    rig.net.inject(b, rig.net.mac(a), f);
+
+    // The setup tick applies the step and puts two frames in flight (the
+    // engine's one in-flight slot is held by the burst's acknowledgement).
+    rig.net.run(5);
+    CHECK(rig.net.node(b).radio.bcast == PhyRate::G54M);
+    CHECK(rig.net.node(b).radio.power == 10.0f);
+
+    Deadline d(rig.net.now());
+    rig.diag[b]->nextTick(d);
+    CHECK(d.set());
+    // Waiting for its frames: the only deadline is the safety net, exact.
+    CHECK_EQ(d.delay(), 29996u);
+    CHECK_EQ(rig.net.now() + d.delay(), t + 30001u);  // named at the request
+
+    uint32_t due = rig.net.now() + d.delay();
+    rig.net.run(due - rig.net.now() - 1);
+    // One millisecond before: still bursting, and the deadline is right there.
+    CHECK(rig.net.node(b).radio.bcast == PhyRate::G54M);
+    Deadline d2(rig.net.now());
+    rig.diag[b]->nextTick(d2);
+    CHECK(d2.set());
+    CHECK_EQ(d2.delay(), 1u);
+
+    rig.net.run(1);
+    // At the deadline: the net ends the burst and restores the radio.
+    CHECK(rig.net.node(b).radio.bcast == PhyRate::Default);
+    CHECK(rig.net.node(b).radio.power == 20.0f);
+    Deadline d3(rig.net.now());
+    rig.diag[b]->nextTick(d3);
+    CHECK(!d3.set());
+}
+
 TEST(diag_random_payloads_do_not_crash) {
     DiagRig rig;
     DiagnosticsConfig tunable;
