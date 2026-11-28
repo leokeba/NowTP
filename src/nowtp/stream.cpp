@@ -297,9 +297,12 @@ void Streams::pump(uint32_t id) {
                                          x->endQueued = false;  // tick() sends it again
                                      },
                                      now_);
-            if (st == Status::QueueFull) return;  // tick() retries
-            o = findOut(id);
+            o = findOut(id);  // a completion may have finished the stream meanwhile
             if (!o) return;
+            if (st == Status::QueueFull) {
+                if (reached(now_, o->deadline)) o->deadline = now_ + kRetryMs;  // tick() retries by time
+                return;
+            }
             if (st != Status::Ok) {
                 finishOut(id, st);
                 return;
@@ -328,7 +331,10 @@ void Streams::pump(uint32_t id) {
             fresh.attempts = 0;
             fresh.queued = false;
             fresh.frame.reset(static_cast<uint8_t*>(heap::allocate(kDataHeader + len)));
-            if (!fresh.frame) return;  // short heap: tick() tries again
+            if (!fresh.frame) {
+                if (reached(now_, o->deadline)) o->deadline = now_ + kRetryMs;  // short heap: tick() tries again
+                return;
+            }
             fresh.frame[0] = kData;
             putU32(fresh.frame.get() + 1, id);
             putU32(fresh.frame.get() + 5, o->next);
@@ -359,9 +365,12 @@ void Streams::pump(uint32_t id) {
         Status st = engine_.send(o->dst, kStreamPort, c->frame.get(), kDataHeader + c->len,
                                  reliableWithin(o->options.timeoutMs), [this, key](Status s) { chunkDone(key, s); },
                                  now_);
-        if (st == Status::QueueFull) return;  // tick() retries
-        o = findOut(id);
+        o = findOut(id);  // a completion may have finished the stream meanwhile
         if (!o) return;
+        if (st == Status::QueueFull) {
+            if (reached(now_, o->deadline)) o->deadline = now_ + kRetryMs;  // tick() retries by time
+            return;
+        }
         if (st != Status::Ok) {
             finishOut(id, st);
             return;
@@ -504,6 +513,7 @@ void Streams::handle(const Message& m) {
             Out* o = findOut(id);
             if (!o || o->dst != m.src || o->phase != Out::Offering) return;
             o->phase = Out::Sending;
+            o->deadline = now_;  // spent on the answer: a refusal below names its retry from here
             pump(id);
             return;
         }
@@ -624,7 +634,7 @@ void Streams::nextTick(Deadline& d) const {
         for (const Out::Chunk& c : o->chunks) more = more || !c.queued;
         uint64_t span = o->chunks.empty() ? 0 : o->next - o->chunks.front().offset;
         more = more || (o->next < o->size && span < static_cast<uint64_t>(o->options.window) * o->options.chunkSize);
-        if (more) d.in(kRetryMs);
+        if (more) d.at(o->deadline);  // the retry pump() set when it was refused, not "now + 5" per query
     }
     for (const auto& i : in_) d.at(i->lastActivity + kIdleTimeoutMs);
 }
