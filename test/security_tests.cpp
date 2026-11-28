@@ -846,3 +846,32 @@ TEST(secure_pairing_reports_no_memory_and_recovers) {
     CHECK(rb == Status::Ok);
     CHECK(rig.sec[a]->key() == rig.sec[b]->key());
 }
+
+// A node runs one pairing procedure at a time: while acceptPairing() holds
+// the window, pair() and another acceptPairing() on the same node must come
+// back InvalidState, and unknown security-port traffic is ignored meanwhile.
+TEST(secure_pairing_refuses_a_second_procedure) {
+    SecureRig rig;
+    size_t a = rig.add({});  // no key: opening the window creates one
+    Status ra = Status::Cancelled, rb = Status::Cancelled, rc = Status::Cancelled;
+    rig.sched.run({[&] { ra = rig.sec[a]->acceptPairing(8000); },
+                   [&] {
+                       while (rig.sec[a]->key().empty()) rig.host.sleep(5);  // the window is open
+                       rb = rig.sec[a]->pair(200);
+                       // An unknown type reaches handle()'s default only while pairing.
+                       Mac fake = {{0x02, 7, 7, 7, 7, 9}};
+                       wire::Header h;
+                       h.port = kSecurityPort;
+                       std::vector<uint8_t> f(wire::kCommonHeaderSize);
+                       wire::encodeHeader(h, f.data());
+                       f.push_back(9);
+                       rig.net.inject(a, fake, f);
+                   },
+                   [&] {
+                       while (rig.sec[a]->key().empty()) rig.host.sleep(5);  // the window is open
+                       rc = rig.sec[a]->acceptPairing(200);
+                   }});
+    CHECK(ra == Status::Timeout);  // no joiner ever came
+    CHECK(rb == Status::InvalidState);
+    CHECK(rc == Status::InvalidState);
+}
