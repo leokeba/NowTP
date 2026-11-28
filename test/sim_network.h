@@ -210,7 +210,7 @@ public:
         for (size_t i = 0; i < tickers.size(); ++i) {
             if (tickerDue_[i] && tickers[i].node < due_.size()) due_[tickers[i].node] = true;
         }
-        while (!events_.empty() && events_.front().time <= now_) {
+        while (!events_.empty() && static_cast<int32_t>(events_.front().time - now_) <= 0) {
             Event e = events_.front();
             events_.pop_front();
             due_[e.node] = true;
@@ -282,10 +282,10 @@ private:
         return static_cast<int8_t>(v);
     }
 
-    // In time order, FIFO among equal times.
+    // In time order (int32 differences: the ms clock wraps), FIFO among equal times.
     void schedule(const Event& e) {
         auto it = events_.end();
-        while (it != events_.begin() && (it - 1)->time > e.time) --it;
+        while (it != events_.begin() && static_cast<int32_t>((it - 1)->time - e.time) > 0) --it;
         events_.insert(it, e);
     }
     // One frame from `from` decoded by `to` (random draw with the link model).

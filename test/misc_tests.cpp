@@ -744,6 +744,34 @@ TEST(deadline_takes_the_earliest_time) {
     CHECK_EQ(w.delay(), 0x20u);
 }
 
+// The event queue orders times as int32 differences: a frame the driver holds
+// in its queue long enough to cross the ms clock's wrap must still go on air,
+// and be reported sent, late. (Under NOWTP_CLOCK_START=0xFFFFF000 it used to
+// drain at the next millisecond.)
+TEST(sim_reports_a_queued_frame_after_the_clock_wrap) {
+    sim::Network net;
+    // The engine must not give up on the frame (frame sent report, message
+    // timeout) before the driver's 40 s queue has done with it.
+    Config cfg;
+    cfg.sendTimeoutMs = 60000;
+    cfg.frameSentTimeoutMs = 60000;
+    size_t a = net.addNode();
+    size_t b = net.addNode(cfg);
+    net.node(b).txQueueMs = 40000;
+    uint32_t t = net.now();
+    bool done = false;
+    uint32_t at = 0;
+    std::vector<uint8_t> data = {1, 2, 3};
+    net.engine(b).send(net.mac(a), 1, data.data(), data.size(), SendOptions(),
+                       [&](Status) {
+                           done = true;
+                           at = net.now();
+                       },
+                       t);
+    CHECK(net.runUntil([&] { return done; }, 50000));
+    CHECK_EQ(at, t + 40001u);  // on air after the queue, reported one ms later
+}
+
 TEST(idle_services_sleep_between_their_timers) {
     TimeRig rig;
     rig.net.sparse = true;
