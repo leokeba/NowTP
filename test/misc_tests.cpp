@@ -829,6 +829,63 @@ TEST(stream_waits_for_the_answer_until_its_deadline) {
     }
 }
 
+// A chunk the send queue or the heap refused waits for a tick by time (5 ms),
+// never "now": nextTick names the retry, and with nothing else to wake the
+// node the chunk goes out exactly at that deadline.
+TEST(stream_retries_a_refused_chunk_by_time) {
+    size_t before = testing::heapUsed();
+    {
+        testing::HeapExempt test;  // the test's memory, not NowTP's
+        StreamRig rig;
+        size_t a = rig.add(), b = rig.add();
+        std::vector<uint8_t> data(4096, 7);
+        auto reader = [&](uint32_t offset, uint8_t* buf, size_t n) {
+            memcpy(buf, data.data() + offset, n);
+            return true;
+        };
+        Received& r = rig.receiver();
+        rig.st[b]->onIncoming(collectInto(r));
+        Outcome& out = rig.outcome();
+        StreamOptions o;
+        o.chunkSize = 2048;  // the chunk's frame is 9 + 2048 bytes
+        CHECK(rig.st[a]->send(rig.net.mac(b), 4096, reader, out.handler(), o, rig.net.now()) == Status::Ok);
+        rig.net.run(1);  // b accepts: its state is taken now
+        size_t refusals = testing::heapRefusals();
+        auto kDataOnAir = [&] {
+            for (const sim::Frame& f : rig.net.log) {
+                if (f.from != a) continue;
+                wire::Header h;
+                size_t off;
+                if (!wire::decodeHeader(f.data.data(), f.data.size(), h, off)) continue;
+                if (h.port == kStreamPort && f.data[off] == 4) return true;  // kData
+            }
+            return false;
+        };
+        {
+            // A short heap while the first chunk is read: the frame does not
+            // fit, so the sender waits for a tick to try again.
+            testing::HeapLimit hold(1000);
+            rig.net.run(1);  // a accepts the accept and tries the chunk; it is refused
+            Deadline d(rig.net.now());
+            rig.st[a]->nextTick(d);
+            CHECK(d.set());
+            CHECK_EQ(d.delay(), 5u);  // kRetryMs: a retry time, never "now"
+            CHECK(testing::heapRefusals() > refusals);
+            uint32_t due = rig.net.now() + d.delay();
+            rig.net.run(due - rig.net.now() - 1);
+            CHECK(!out.done);  // one millisecond before: the chunk is still refused
+            CHECK(!kDataOnAir());
+            Deadline early(rig.net.now());
+            rig.st[a]->nextTick(early);
+            CHECK_EQ(early.delay(), 1u);  // the named retry has not moved
+        }
+        rig.net.run(1);  // at the deadline, tick() reads the chunk again; the heap is back
+        CHECK(kDataOnAir());  // ... and this time it goes out
+        CHECK(!out.done);  // mid-transfer: chunk one of two, waiting for its ack
+    }
+    CHECK_EQ(testing::heapUsed(), before);
+}
+
 // ---------------------------------------------------------------------------
 // Short heaps. Each test runs a scenario at every heap size from 0 to 24 KB
 // above what is held, in 512-byte steps. Only what NowTP takes counts; the
