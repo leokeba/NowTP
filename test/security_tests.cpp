@@ -414,6 +414,27 @@ TEST(secure_forged_challenge_response_is_refused) {
     CHECK_EQ(rig.sec[b]->counters().epochsVerified, 1u);
 }
 
+// The destination kind sits in the trailer before the tag is checked: a frame
+// can only claim to be addressed to its receiver or to everyone.
+TEST(secure_refuses_frames_with_an_invalid_dst_kind) {
+    SecureRig rig;
+    size_t a = rig.add(testKey()), b = rig.add(testKey());
+    Inbox inbox;
+    rig.net.engine(b).listen(1, inbox.handler());
+    CHECK(rig.sendWait(a, b, 1, pattern(40), reliable()) == Status::Ok);
+    CHECK_EQ(inbox.messages.size(), 1u);
+
+    uint32_t forgeries = rig.sec[b]->counters().forgeriesRejected;
+    std::vector<uint8_t> frame = rig.lastFrame(a, 1);
+    CHECK(frame.size() >= wire::kCommonHeaderSize + wire::kAuthTrailerSize);
+    frame[frame.size() - wire::kAuthTrailerSize + 8] = 2;  // neither unicast (0) nor broadcast (1)
+    frame[3] ^= 0x55;  // a fresh message id: not a duplicate
+    rig.net.inject(b, rig.net.mac(a), frame);
+    rig.net.run(50);
+    CHECK_EQ(inbox.messages.size(), 1u);
+    CHECK_EQ(rig.sec[b]->counters().forgeriesRejected, forgeries + 1u);
+}
+
 TEST(secure_old_epoch_is_not_replayable_after_reboot) {
     SecureRig rig;
     size_t a = rig.add(testKey()), b = rig.add(testKey());
