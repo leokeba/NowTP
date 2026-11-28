@@ -435,6 +435,43 @@ TEST(secure_refuses_frames_with_an_invalid_dst_kind) {
     CHECK_EQ(rig.sec[b]->counters().forgeriesRejected, forgeries + 1u);
 }
 
+// The peer table is small on a device: when it fills up, the least recently
+// used sender is forgotten, and only that sender must prove itself again.
+TEST(secure_forgets_the_least_recent_sender_when_full) {
+    SecureRig rig;
+    size_t b = rig.add(testKey());
+    // Rebuild b with a 4-slot peer table (the ticker keeps ticking sec[b]).
+    rig.sec[b]->stop();
+    SecurityConfig c;
+    c.key = testKey();
+    c.maxPeers = 4;
+    rig.sec[b].reset(new Security(rig.net.engine(b), rig.host, rig.net.mac(b), c));
+    rig.sec[b]->start();
+
+    std::vector<size_t> senders;
+    for (int i = 0; i < 5; ++i) senders.push_back(rig.add(testKey()));
+    Inbox inbox;
+    rig.net.engine(b).listen(1, inbox.handler());
+
+    // The first four fill the table; the fifth evicts the oldest sender, s1.
+    for (size_t i = 0; i < 5; ++i) {
+        CHECK(rig.sendWait(senders[i], b, 1, pattern(20, 10 + i), reliable()) == Status::Ok);
+    }
+    CHECK_EQ(inbox.messages.size(), 5u);
+    CHECK_EQ(rig.sec[b]->counters().epochsVerified, 5u);
+
+    // s1 is gone from b's table: a new message forces a fresh proof.
+    CHECK(rig.sendWait(senders[0], b, 1, pattern(20, 99), reliable()) == Status::Ok);
+    CHECK_EQ(inbox.messages.size(), 6u);
+    CHECK_EQ(rig.sec[b]->counters().epochsVerified, 6u);
+
+    // s3 kept its slot: the same message goes through without a new proof.
+    CHECK(rig.sendWait(senders[2], b, 1, pattern(20, 98), reliable()) == Status::Ok);
+    CHECK_EQ(inbox.messages.size(), 7u);
+    CHECK_EQ(rig.sec[b]->counters().epochsVerified, 6u);
+    CHECK_EQ(rig.sec[b]->counters().challengesSent, 6u);  // one per first contact, plus s1's reproof
+}
+
 TEST(secure_old_epoch_is_not_replayable_after_reboot) {
     SecureRig rig;
     size_t a = rig.add(testKey()), b = rig.add(testKey());
