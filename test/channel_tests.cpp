@@ -691,3 +691,124 @@ TEST(channel_sweep_comes_home_when_nothing_answers) {
     CHECK_EQ(rig.chan(node), 2);
     CHECK_EQ(rig.moves[node], 0);
 }
+
+// ---------------------------------------------------------------------------
+// ChannelFollower::nextTick: the deadline its tick() acts on
+TEST(channel_follower_nexttick_names_its_deadlines) {
+    // Since v0.7.2 the NowTP task sleeps until the earliest nextTick(Deadline&)
+    // of its parts, so a part must name a time no later than the moment its
+    // tick() acts: advance the clock to that deadline and see the action
+    // happen, one millisecond before it hasn't; an idle part names nothing.
+    // A fresh FollowRig per scenario.
+    {
+        // Not started, or started with nothing to find: no deadline at all.
+        FollowRig rig;
+        size_t node = rig.add(3, false);
+        Deadline d(rig.net.now());
+        rig.fol[node]->nextTick(d);
+        CHECK(!d.set());
+        rig.start();
+        Deadline d2(rig.net.now());
+        rig.fol[node]->nextTick(d2);
+        CHECK(!d2.set());
+    }
+    {
+        // A sweep in progress names the end of its current dwell: one ms
+        // before it the radio is still on the step's channel, and at it the
+        // tick has moved to the next channel in the plan.
+        FollowRig rig;
+        size_t node = rig.add(3, false);
+        rig.start();
+        rig.net.run(1000);
+        uint32_t t0 = rig.net.now();
+        CHECK(rig.fol[node]->sweep(t0) == Status::Ok);
+        // The plan is 1, 2, 4, ..., 13 and back to 3: the first dwell runs on 1.
+        CHECK_EQ(rig.chan(node), 1);
+        Deadline d(t0);
+        rig.fol[node]->nextTick(d);
+        CHECK(d.set());
+        CHECK_EQ(d.delay(), 250u);  // dwellMs, exactly
+        uint32_t D = t0 + 250;
+        rig.net.run(D - rig.net.now() - 1);
+        CHECK_EQ(rig.chan(node), 1);  // one ms before: still on this step's channel
+        Deadline d2(rig.net.now());
+        rig.fol[node]->nextTick(d2);
+        CHECK(d2.set());
+        CHECK_EQ(d2.delay(), 1u);
+        rig.net.run(1);
+        CHECK_EQ(rig.chan(node), 2);  // the tick moved to the next channel
+        // The sweep hears no one: it comes home, and with nothing to find it is idle.
+        CHECK(rig.net.runUntil([&] { return !rig.fol[node]->searching(); }, 10000));
+        CHECK_EQ(rig.chan(node), 3);
+        Deadline d3(rig.net.now());
+        rig.fol[node]->nextTick(d3);
+        CHECK(!d3.set());
+    }
+    {
+        // A findAnchor node that waits for its first search names when it
+        // starts: one ms before, not searching; at it, the tick started it.
+        FollowRig rig;
+        ChannelConfig cc;
+        cc.findAnchor = true;
+        size_t node = rig.add(1, false, cc);
+        rig.start();  // okSince_ and nextSearchAt_ are now: the search opens after searchAfterMs
+        Deadline d(rig.net.now());
+        rig.fol[node]->nextTick(d);
+        CHECK(d.set());
+        CHECK_EQ(d.delay(), 2000u);  // searchAfterMs, exactly
+        uint32_t D = rig.net.now() + 2000;
+        rig.net.run(D - rig.net.now() - 1);
+        CHECK(!rig.fol[node]->searching());  // one ms before: it hasn't started
+        Deadline d2(rig.net.now());
+        rig.fol[node]->nextTick(d2);
+        CHECK(d2.set());
+        CHECK_EQ(d2.delay(), 1u);
+        rig.net.run(1);
+        CHECK(rig.fol[node]->searching());  // the tick started it, on plan[0]=2
+    }
+    {
+        // A Busiest node right after start() has its boot sweep due now.
+        FollowRig rig;
+        ChannelConfig cc;
+        cc.findAnchor = true;
+        cc.pick = ChannelPick::Busiest;
+        size_t node = rig.add(2, false, cc);
+        rig.start();
+        Deadline d(rig.net.now());
+        rig.fol[node]->nextTick(d);
+        CHECK(d.set());
+        CHECK_EQ(d.delay(), 0u);  // due now: the tick starts the sweep at once
+        CHECK(!rig.fol[node]->searching());
+        CHECK(rig.net.runUntil([&] { return rig.fol[node]->searching(); }, 100));
+    }
+    {
+        // Pinned: it neither follows nor searches, so nothing is due.
+        FollowRig rig;
+        size_t node = rig.add(3, false);
+        rig.start();
+        CHECK(rig.fol[node]->pin(5, rig.net.now()) == Status::Ok);
+        Deadline d(rig.net.now());
+        rig.fol[node]->nextTick(d);
+        CHECK(!d.set());
+    }
+    {
+        // A leader known on another channel: the join is due now, and the
+        // move happens at the next tick, not from the caller.
+        FollowRig rig;
+        size_t lead = rig.add(6, false);
+        size_t node = rig.add(3, false);
+        rig.start();
+        rig.net.run(1000);
+        rig.leak(lead, node);  // heard faintly: it states channel 6
+        rig.net.run(10);
+        uint32_t t0 = rig.net.now();
+        rig.fol[node]->setLeader(rig.net.mac(lead), t0);
+        CHECK_EQ(rig.chan(node), 3);  // not from the caller
+        Deadline d(t0);
+        rig.fol[node]->nextTick(d);
+        CHECK(d.set());
+        CHECK_EQ(d.delay(), 0u);  // joinAt_ is now
+        rig.net.run(1);
+        CHECK_EQ(rig.chan(node), 6);  // the tick joined it
+    }
+}
