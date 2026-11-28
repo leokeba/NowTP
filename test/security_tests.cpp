@@ -822,3 +822,27 @@ TEST(pairing_times_out_without_member) {
     rig.sched.run({[&] { rb = rig.sec[b]->pair(2000); }});
     CHECK(rb == Status::Timeout);
 }
+
+// A pairing procedure needs its state before it does anything else: with no
+// heap left, both sides report NoMemory and leave no half-open window behind.
+TEST(secure_pairing_reports_no_memory_and_recovers) {
+    SecureRig rig;
+    size_t a = rig.add({}), b = rig.add({});
+
+    {
+        testing::HeapLimit limit(0);  // nothing new can be allocated
+        CHECK(rig.sec[a]->acceptPairing(100) == Status::NoMemory);
+        CHECK(rig.sec[b]->pair(100) == Status::NoMemory);
+    }
+
+    // The window is not half-open: a full pairing round still works.
+    Status ra = Status::Cancelled, rb = Status::Cancelled;
+    rig.sched.run({[&] { ra = rig.sec[a]->acceptPairing(8000); },
+                   [&] {
+                       rig.host.sleep(300);  // the window opens first
+                       rb = rig.sec[b]->pair(8000);
+                   }});
+    CHECK(ra == Status::Ok);
+    CHECK(rb == Status::Ok);
+    CHECK(rig.sec[a]->key() == rig.sec[b]->key());
+}
