@@ -875,3 +875,39 @@ TEST(secure_pairing_refuses_a_second_procedure) {
     CHECK(rb == Status::InvalidState);
     CHECK(rc == Status::InvalidState);
 }
+
+// If the member's key frames are all lost after the joiner proved itself, the
+// joiner gives up on that round and asks again; the member keeps its window
+// open for the rest of it, so the pairing still completes.
+TEST(secure_pairing_recovers_when_the_key_is_lost) {
+    SecureRig rig;
+    size_t a = rig.add({}, true, "1234"), b = rig.add({}, true, "1234");
+    int requests = 0, droppedKeys = 0;
+    rig.net.dropIf = [&](const sim::Frame& f) {
+        wire::Header h;
+        size_t off;
+        if (!wire::decodeHeader(f.data.data(), f.data.size(), h, off) || f.data.size() <= off) return false;
+        if (h.port != kSecurityPort) return false;
+        uint8_t t = f.data[off];
+        if (f.from == b && t == 3) requests++;  // kPairRequest
+        if (f.from == a && t == 6 && requests < 2) {  // kPairKey, until the second request
+            droppedKeys++;
+            return true;
+        }
+        return false;
+    };
+    Status ra = Status::Cancelled, rb = Status::Cancelled;
+    Mac joined = Mac::broadcast(), member = Mac::broadcast();
+    rig.sched.run({[&] { ra = rig.sec[a]->acceptPairing(15000, &joined); },
+                   [&] {
+                       rig.host.sleep(300);  // the window opens first
+                       rb = rig.sec[b]->pair(15000, &member);
+                   }});
+    CHECK(ra == Status::Ok);
+    CHECK(rb == Status::Ok);
+    CHECK(joined == rig.net.mac(b));
+    CHECK(member == rig.net.mac(a));
+    CHECK(rig.sec[a]->key() == rig.sec[b]->key());
+    CHECK(droppedKeys >= 1);  // the first round's key never got through
+    CHECK(requests >= 2);     // so b asked again
+}
