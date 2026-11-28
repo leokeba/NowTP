@@ -762,6 +762,73 @@ TEST(idle_services_sleep_between_their_timers) {
     CHECK(run * 20 < run + skipped);
 }
 
+// An outgoing stream that has been offered but not yet answered names the
+// moment tick() gives up on the answer: no later than that it is done with
+// Timeout, one millisecond before it is still waiting. A part with nothing
+// due names no deadline at all.
+TEST(stream_waits_for_the_answer_until_its_deadline) {
+    StreamRig rig;
+    size_t a = rig.add(), b = rig.add(), c = rig.add();  // c stays idle
+    std::vector<uint8_t> data = pattern(100);
+    auto reader = [&](uint32_t offset, uint8_t* buf, size_t n) {
+        memcpy(buf, data.data() + offset, n);
+        return true;
+    };
+    Received& r = rig.receiver();
+    rig.st[b]->onIncoming(collectInto(r));
+    // b accepts, but its answer never reaches a: the offer completes and the
+    // stream waits for an accept that is dropped. (kAccept = 2, kReject = 3;
+    // the engine's Ack frames pass.)
+    rig.net.dropIf = [&](const sim::Frame& f) {
+        if (f.from != b || f.dst != rig.net.mac(a)) return false;
+        wire::Header h;
+        size_t off;
+        if (!wire::decodeHeader(f.data.data(), f.data.size(), h, off)) return false;
+        return h.type == wire::Type::Single && h.port == kStreamPort && (f.data[off] == 2 || f.data[off] == 3);
+    };
+    {
+        Deadline d(rig.net.now());
+        rig.st[c]->nextTick(d);
+        CHECK(!d.set());  // idle part: nothing due, the poller may sleep on
+    }                      // whatever else it is told.
+    Outcome& out = rig.outcome();
+    StreamOptions o;
+    o.timeoutMs = 400;
+    CHECK(rig.st[a]->send(rig.net.mac(b), static_cast<uint32_t>(data.size()), reader, out.handler(), o,
+                          rig.net.now()) == Status::Ok);
+    auto offerAcked = [&] {
+        for (const sim::Frame& f : rig.net.log) {
+            if (f.from != b) continue;
+            wire::Header h;
+            size_t off;
+            if (!wire::decodeHeader(f.data.data(), f.data.size(), h, off)) continue;
+            if (h.type == wire::Type::Ack && h.port == kStreamPort) return true;
+        }
+        return false;
+    };
+    CHECK(rig.net.runUntil(offerAcked));
+    rig.net.run(1);  // a processes the acknowledgement: its deadline is now for the answer.
+    Deadline d(rig.net.now());
+    rig.st[a]->nextTick(d);
+    CHECK(d.set());
+    CHECK_EQ(d.delay(), 400u);  // one timeout, not the offer's two: the answer is due
+    uint32_t due = rig.net.now() + d.delay();
+    rig.net.run(due - rig.net.now() - 1);
+    CHECK(!out.done);  // one millisecond before the deadline: still waiting
+    Deadline early(rig.net.now());
+    rig.st[a]->nextTick(early);
+    CHECK_EQ(early.delay(), 1u);
+    rig.net.run(1);  // at the deadline, tick() gives up.
+    CHECK(out.done);
+    CHECK(out.status == Status::Timeout);
+    CHECK(r.data.empty());  // nothing was ever sent: it never got the accept
+    {
+        Deadline d2(rig.net.now());
+        rig.st[a]->nextTick(d2);
+        CHECK(!d2.set());  // the part is idle again
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Short heaps. Each test runs a scenario at every heap size from 0 to 24 KB
 // above what is held, in 512-byte steps. Only what NowTP takes counts; the
