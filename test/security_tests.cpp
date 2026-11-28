@@ -366,6 +366,54 @@ TEST(secure_rejects_tampering_and_replays) {
     CHECK_EQ(inbox.messages.size(), 2u);
 }
 
+// A response to a challenge carries the challenger's nonce, so anyone who
+// heard it can replay one: only the tag, which needs the key, tells.
+TEST(secure_forged_challenge_response_is_refused) {
+    SecureRig rig;
+    size_t a = rig.add(testKey()), b = rig.add(testKey());
+    Inbox inbox;
+    rig.net.engine(b).listen(1, inbox.handler());
+
+    // b's challenges never reach a, so a never answers them.
+    rig.net.dropIf = [&](const sim::Frame& f) {
+        wire::Header h;
+        size_t off;
+        return f.from == b && wire::decodeHeader(f.data.data(), f.data.size(), h, off) && h.port == kSecurityPort;
+    };
+    auto msg = pattern(20);
+    rig.net.engine(a).send(rig.net.mac(b), 1, msg.data(), msg.size(), SendOptions(), nullptr, rig.net.now());
+    rig.net.run(50);
+    CHECK_EQ(inbox.messages.size(), 0u);  // held: the epoch is unverified
+    CHECK_EQ(rig.sec[b]->counters().challengesSent, 1u);
+
+    // Forge a response to b's challenge: its nonce, but a tag b cannot verify.
+    std::vector<uint8_t> challenge = rig.lastFrame(b, kSecurityPort);
+    CHECK(challenge.size() >= wire::kCommonHeaderSize + 9);
+    std::vector<uint8_t> resp(1 + 8 + 4 + 4 + 16, 0x5A);  // type, nonce, epoch, seq, tag
+    resp[0] = 2;
+    std::memcpy(&resp[1], &challenge[wire::kCommonHeaderSize + 1], 8);
+    wire::putU32(&resp[9], 0x11223344);  // a claimed epoch and sequence
+    wire::putU32(&resp[13], 7);
+    wire::Header h;
+    h.port = kSecurityPort;
+    h.messageId = 4242;
+    std::vector<uint8_t> f(wire::kCommonHeaderSize);
+    wire::encodeHeader(h, f.data());
+    f.insert(f.end(), resp.begin(), resp.end());
+    rig.net.inject(b, rig.net.mac(a), f);
+    rig.net.run(50);
+    CHECK_EQ(rig.sec[b]->counters().forgeriesRejected, 1u);
+    CHECK_EQ(rig.sec[b]->counters().epochsVerified, 0u);
+
+    // The real exchange still works once the challenges get through.
+    rig.net.dropIf = nullptr;
+    auto msg2 = pattern(42, 5);
+    CHECK(rig.sendWait(a, b, 1, msg2, reliable()) == Status::Ok);
+    CHECK_EQ(inbox.messages.size(), 1u);
+    CHECK(inbox.messages[0] == msg2);
+    CHECK_EQ(rig.sec[b]->counters().epochsVerified, 1u);
+}
+
 TEST(secure_old_epoch_is_not_replayable_after_reboot) {
     SecureRig rig;
     size_t a = rig.add(testKey()), b = rig.add(testKey());
