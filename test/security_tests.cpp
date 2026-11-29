@@ -856,7 +856,7 @@ TEST(secure_pairing_refuses_a_second_procedure) {
     Status ra = Status::Cancelled, rb = Status::Cancelled, rc = Status::Cancelled;
     rig.sched.run({[&] { ra = rig.sec[a]->acceptPairing(8000); },
                    [&] {
-                       while (rig.sec[a]->key().empty()) rig.host.sleep(5);  // the window is open
+                       for (int i = 0; i < 400 && rig.sec[a]->key().empty(); ++i) rig.host.sleep(5);  // the window is open
                        rb = rig.sec[a]->pair(200);
                        // An unknown type reaches handle()'s default only while pairing.
                        Mac fake = {{0x02, 7, 7, 7, 7, 9}};
@@ -868,7 +868,7 @@ TEST(secure_pairing_refuses_a_second_procedure) {
                        rig.net.inject(a, fake, f);
                    },
                    [&] {
-                       while (rig.sec[a]->key().empty()) rig.host.sleep(5);  // the window is open
+                       for (int i = 0; i < 400 && rig.sec[a]->key().empty(); ++i) rig.host.sleep(5);  // the window is open
                        rc = rig.sec[a]->acceptPairing(200);
                    }});
     CHECK(ra == Status::Timeout);  // no joiner ever came
@@ -910,4 +910,32 @@ TEST(secure_pairing_recovers_when_the_key_is_lost) {
     CHECK(rig.sec[a]->key() == rig.sec[b]->key());
     CHECK(droppedKeys >= 1);  // the first round's key never got through
     CHECK(requests >= 2);     // so b asked again
+}
+
+// Challenges from unknown nodes land while a first-contact transfer is in
+// flight (the review's missing case). The sender answers every challenger,
+// the handshake with the receiver completes once, and the transfer goes on:
+// the message arrives whole and its sender hears Ok, nothing hangs.
+TEST(secure_challenge_mid_transfer) {
+    SecureRig rig;
+    size_t a = rig.add(testKey()), b = rig.add(testKey());
+    Inbox inbox;
+    rig.net.engine(b).listen(1, inbox.handler());
+    Outcome out;
+    SendOptions o = reliable();
+    o.timeoutMs = 5000;
+    auto msg = pattern(4000, 7);
+    rig.net.engine(a).send(rig.net.mac(b), 1, msg.data(), msg.size(), o, out.handler(), rig.net.now());
+    rig.net.run(5);  // fragments in flight
+    for (uint16_t i = 0; i < 3; ++i) {
+        Mac unknown = {{0x02, 7, 7, 7, 7, static_cast<uint8_t>(i)}};
+        rig.net.inject(a, unknown, challengeFrame(static_cast<uint16_t>(50 + i), 0xC3));
+    }
+    CHECK(rig.net.runUntil([&] { return out.done; }, 6000));
+    CHECK(out.status == Status::Ok);
+    CHECK_EQ(inbox.messages.size(), 1u);
+    if (!inbox.messages.empty()) CHECK(inbox.messages[0] == msg);
+    CHECK(rig.sec[a]->counters().challengesAnswered >= 4u);  // the three, and b's own challenge
+    CHECK_EQ(rig.sec[b]->counters().epochsVerified, 1u);     // the handshake itself, once
+    CHECK_EQ(rig.sec[b]->counters().forgeriesRejected, 0u);
 }
