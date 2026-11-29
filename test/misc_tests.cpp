@@ -857,6 +857,54 @@ TEST(stream_waits_for_the_answer_until_its_deadline) {
     }
 }
 
+// A receiver that is offline from the start never answers the offer: at twice
+// the timeout the sender's own tick gives up on the stream, before the engine
+// could report the lost offer and finish it itself. The test ends with the
+// sender done with Timeout and no state left on either side.
+TEST(stream_offer_deadline_fires_with_an_offline_receiver) {
+    size_t before = testing::heapUsed();
+    {
+        testing::HeapExempt test;  // the test's memory, not NowTP's
+        StreamRig rig;
+        size_t a = rig.add(), b = rig.add();
+        rig.net.node(b).online = false;  // offline from the start: it never answers
+        std::vector<uint8_t> data = pattern(100);
+        auto reader = [&](uint32_t offset, uint8_t* buf, size_t n) {
+            memcpy(buf, data.data() + offset, n);
+            return true;
+        };
+        Received& r = rig.receiver();
+        rig.st[b]->onIncoming(collectInto(r));
+        Outcome& out = rig.outcome();
+        StreamOptions o;
+        o.timeoutMs = 400;
+        CHECK(rig.st[a]->send(rig.net.mac(b), static_cast<uint32_t>(data.size()), reader, out.handler(), o,
+                              rig.net.now()) == Status::Ok);
+        // The offer's frames fail on a receiver that is off: the engine gives up
+        // on them after frameRetries + 1 failures, each reported failLatencyMs
+        // later. One millisecond before that report...
+        uint32_t lostAt = (rig.net.engine(a).config().frameRetries + 1) * rig.net.failLatencyMs;
+        rig.net.run(lostAt - 1);
+        CHECK(!out.done);  // still waiting: the answer is due at twice the timeout
+        Deadline d(rig.net.now());
+        rig.st[a]->nextTick(d);
+        CHECK_EQ(d.delay(), 2 * o.timeoutMs + 1 - lostAt);  // the offer's deadline, not a retry time
+        rig.st[a]->tick(rig.net.now() + d.delay());  // at twice the timeout, tick() gives up
+        CHECK(out.done);
+        CHECK(out.status == Status::Timeout);
+        CHECK(r.data.empty());  // the receiver never heard anything
+        CHECK(!r.done);
+        {
+            Deadline d2(rig.net.now());
+            rig.st[a]->nextTick(d2);
+            CHECK(!d2.set());  // nothing left waiting on the sender
+        }
+        rig.net.run(1000);  // the engine's late reports find no stream to finish
+        CHECK(out.status == Status::Timeout);
+    }
+    CHECK_EQ(testing::heapUsed(), before);  // no state left on either side
+}
+
 // A chunk the send queue or the heap refused waits for a tick by time (5 ms),
 // never "now": nextTick names the retry, and with nothing else to wake the
 // node the chunk goes out exactly at that deadline.
