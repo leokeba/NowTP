@@ -295,6 +295,7 @@ void Streams::pump(uint32_t id) {
                                              return;
                                          }
                                          x->endQueued = false;  // tick() sends it again
+                                         x->deadline = now_;  // spent on the result: a refused resend retries from here
                                      },
                                      now_);
             o = findOut(id);  // a completion may have finished the stream meanwhile
