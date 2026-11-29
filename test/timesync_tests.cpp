@@ -573,6 +573,61 @@ TEST(timesync_roles_and_reference_change_at_runtime) {
 
 // ---------------------------------------------------------------------------
 // Time synchronization over several carriers
+TEST(timesync_refuses_a_fifth_carrier) {
+    // Four carriers is all a TimeSync keeps; the fifth is refused, and the
+    // first four still carry it.
+    CarrierRig rig;
+    FakeWire& w1 = rig.wire("w1");
+    FakeWire& w2 = rig.wire("w2");
+    FakeWire& w3 = rig.wire("w3");
+    FakeWire& w4 = rig.wire("w4");
+    FakeWire& w5 = rig.wire("w5");
+    size_t ref = rig.add(TimeRole::Reference, 8000000000ull, 0), f = rig.add(TimeRole::Follow, 1234ull, 30e-6);
+    for (FakeWire* wp : {&w1, &w2, &w3, &w4}) {
+        wp->join(ref, *rig.ts[ref]);
+        wp->join(f, *rig.ts[f]);
+    }
+    // A carrier object on the fifth wire, not added to f's TimeSync.
+    if (w5.at.size() <= f) {
+        w5.at.resize(f + 1);
+        w5.unplugged.resize(f + 1);
+        w5.silent.resize(f + 1);
+    }
+    w5.at[f].reset(new FakeCarrier());
+    w5.at[f]->wire = &w5;
+    w5.at[f]->node = f;
+    CHECK_EQ(rig.ts[f]->addCarrier(*w5.at[f]), Status::InvalidState);
+    rig.start();
+    CHECK(rig.net.runUntil([&] { return rig.ts[f]->synced(); }, 10000));
+    CHECK(rig.carrier(f) == "w1");  // the first, still preferred
+    CHECK(absValue(rig.error(f, ref)) < kHopUs);
+}
+
+TEST(timesync_renumbers_carriers_when_ranks_run_out) {
+    // Carrier ranks are bytes; after enough remove/add changes they would
+    // wrap to 0 and steal the preference. Past 253 in use (kUnused - 1, with
+    // kMaxCarriers = 4 already added), the carriers in use are numbered
+    // again: w1 ends up last, behind w2, w3 and w4.
+    CarrierRig rig;
+    FakeWire& w1 = rig.wire("w1");
+    FakeWire& w2 = rig.wire("w2");
+    FakeWire& w3 = rig.wire("w3");
+    FakeWire& w4 = rig.wire("w4");
+    size_t ref = rig.add(TimeRole::Reference, 8000000000ull, 0), f = rig.add(TimeRole::Follow, 1234ull, 30e-6);
+    for (FakeWire* wp : {&w1, &w2, &w3, &w4}) {
+        wp->join(ref, *rig.ts[ref]);
+        wp->join(f, *rig.ts[f]);
+    }
+    for (int i = 0; i < 260; ++i) {
+        rig.ts[f]->removeCarrier(*w1.at[f], rig.net.now());
+        CHECK_EQ(rig.ts[f]->addCarrier(*w1.at[f]), Status::Ok);
+    }
+    rig.start();
+    CHECK(rig.net.runUntil([&] { return rig.ts[f]->synced(); }, 10000));
+    CHECK(rig.carrier(f) == "w2");  // renumbered first, not wrapped to the front
+    CHECK(absValue(rig.error(f, ref)) < kHopUs);
+}
+
 TEST(timesync_elects_and_synchronizes_over_beacons) {
     // No discovery on the carrier: offers go out as beacons. Four candidates
     // agree on one reference, the lowest MAC, and keep its time when it goes.
