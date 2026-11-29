@@ -1002,6 +1002,63 @@ TEST(timesync_engine_carrier_queues_for_another_task) {
     CHECK(rig.ts[f]->synced());  // the estimate stays until it goes stale
 }
 
+TEST(timesync_a_full_inbox_drops_and_flushes_its_reset) {
+    // The queued carrier's inbox holds fifteen reports; a sixteenth is
+    // dropped and counted. Detaching queues a reset that makes the core
+    // forget what the carrier reported, and if the inbox is full when it
+    // would go in, the reset waits — carried, in order, by the next report
+    // to arrive.
+    CarrierRig rig;
+    size_t ref = rig.add(TimeRole::Reference, 8000000000ull, 0), f = rig.add(TimeRole::Follow, 1234ull, 30e-6);
+    rig.addRadio(ref);
+    EngineTimeCarrier& c = rig.addRadio(f);
+    CHECK(c.setQueued(nullptr));
+    rig.start();
+
+    PeerInfo x;
+    x.mac = deviceMac(0x60);
+    x.deviceId = x.mac;  // the carrier names peers by device id
+    x.timeReference = true;  // acting, so following it is visible
+    auto found = [&](const Mac& mac) {
+        PeerInfo p = x;
+        p.mac = mac;
+        p.deviceId = mac;
+        c.peerEvent(PeerEvent::Found, p);
+    };
+
+    // Fifteen fit, the sixteenth is dropped.
+    for (int k = 0; k < 16; ++k) found(x.mac);
+    CHECK_EQ(c.dropped(), 1u);
+    CHECK(c.pending());
+
+    // Detaching queues a reset; the inbox is full, so it has to wait.
+    c.attach(nullptr, nullptr);
+    CHECK_EQ(c.dropped(), 2u);
+    // And another report can't go in either: the reset stays waiting.
+    found(x.mac);
+    CHECK_EQ(c.dropped(), 3u);
+
+    // The tick drains what was queued: f follows the offered reference.
+    rig.ts[f]->tick(rig.net.now());
+    CHECK(!c.pending());
+    CHECK(rig.ts[f]->status().reference == x.mac);
+    CHECK(!rig.carrier(f).empty());
+
+    // The next report carries the reset ahead of itself: it clears x, and
+    // the candidate that follows does not bring the reference back. The
+    // status keeps naming x (the estimate stays until it goes stale), but
+    // nothing is followed any more.
+    PeerInfo y;
+    y.mac = deviceMac(0x70);
+    y.deviceId = y.mac;
+    y.timeCandidate = true;
+    c.peerEvent(PeerEvent::Found, y);
+    CHECK_EQ(c.dropped(), 3u);
+    rig.ts[f]->tick(rig.net.now());
+    CHECK(!c.pending());
+    CHECK(rig.carrier(f).empty());
+}
+
 TEST(timesync_network_time_reads_from_another_task) {
     // Rounds update the estimate while another thread converts: every read
     // sees one whole estimate (a torn one, mixing two rounds, would be off by
