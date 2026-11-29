@@ -905,6 +905,50 @@ TEST(stream_offer_deadline_fires_with_an_offline_receiver) {
     CHECK_EQ(testing::heapUsed(), before);  // no state left on either side
 }
 
+// A receiver that answers the end with a result the air drops: the engine
+// reports the end delivered, so the sender waits one timeout for the result,
+// and tick() gives up on it with Timeout although the receiver finished.
+TEST(stream_end_result_deadline_receiver_stays_online) {
+    size_t before = testing::heapUsed();
+    {
+        testing::HeapExempt test;  // the test's memory, not NowTP's
+        StreamRig rig;
+        size_t a = rig.add(), b = rig.add();
+        std::vector<uint8_t> data = pattern(4096, 7);
+        Received& r = rig.receiver();
+        rig.st[b]->onIncoming(collectInto(r));
+        // b answers the end with the result, which we drop (kResult = 6; the
+        // answer-deadline test drops kAccept the same way). The engine still
+        // reports Ok for the end: nothing was lost on the way.
+        rig.net.dropIf = [&](const sim::Frame& f) {
+            if (f.from != b || f.dst != rig.net.mac(a)) return false;
+            wire::Header h;
+            size_t off;
+            if (!wire::decodeHeader(f.data.data(), f.data.size(), h, off)) return false;
+            return h.type == wire::Type::Single && h.port == kStreamPort && f.data[off] == 6;
+        };
+        Outcome& out = rig.outcome();
+        StreamOptions o;
+        o.chunkSize = 1024;
+        o.timeoutMs = 200;  // the engine reports Ok for the end: the stream waits one timeout for the result
+        CHECK(rig.st[a]->send(rig.net.mac(b), static_cast<uint32_t>(data.size()),
+                              [&](uint32_t offset, uint8_t* buf, size_t n) {
+                                  memcpy(buf, data.data() + offset, n);
+                                  return true;
+                              },
+                              out.handler(), o, rig.net.now()) == Status::Ok);
+        CHECK(rig.net.runUntil([&] { return r.data == data; }, 30000));  // every chunk arrived
+        CHECK(rig.net.runUntil([&] { return out.done; }, 30000));
+        CHECK(out.status == Status::Timeout);
+        CHECK(r.data == data);  // every chunk arrived, including the end
+        CHECK(r.done);          // the receiver processed the end
+        CHECK(r.status == Status::Ok);
+        CHECK_EQ(rig.st[a]->outgoing(), 0u);
+        CHECK_EQ(rig.st[b]->incoming(), 0u);
+    }
+    CHECK_EQ(testing::heapUsed(), before);  // no state left on either side
+}
+
 // A chunk the send queue or the heap refused waits for a tick by time (5 ms),
 // never "now": nextTick names the retry, and with nothing else to wake the
 // node the chunk goes out exactly at that deadline.
