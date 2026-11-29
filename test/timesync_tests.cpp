@@ -628,6 +628,48 @@ TEST(timesync_renumbers_carriers_when_ranks_run_out) {
     CHECK(absValue(rig.error(f, ref)) < kHopUs);
 }
 
+TEST(timesync_a_withdrawn_reference_yields_to_the_next_candidate) {
+    // The carriers report that the acting reference has withdrawn, and its
+    // beacons stop arriving. The next candidate takes over after the full
+    // takeover delay, the remaining follower follows it, and the time keeps
+    // the withdrawn reference's clock.
+    CarrierRig rig;
+    FakeWire& udp = rig.wire("udp");
+    const double skews[] = {10e-6, -20e-6, 30e-6};
+    for (size_t k = 0; k < 3; ++k) {
+        size_t i = rig.add(TimeRole::Candidate, 1000000000ull * (k + 1) + 12345 * k, skews[k]);
+        udp.join(i, *rig.ts[i]);
+    }
+    const size_t a = 0, b = 1, c = 2;  // ascending MACs: a acts first
+    rig.start();
+    CHECK(rig.net.runUntil([&] { return rig.acting() == 1 && rig.allSynced(); }, 30000));
+    CHECK(rig.ts[a]->isReference());
+
+    uint32_t t0 = rig.net.now();
+    udp.silent[a] = true;  // a's beacons stop arriving; the link still reaches
+    rig.ts[b]->withdraw(*udp.at[b], rig.ids[a], t0);
+    rig.ts[c]->withdraw(*udp.at[c], rig.ids[a], t0);
+    CHECK(!rig.ts[b]->isReference());  // not immediate: the delay gives a's time to settle
+
+    uint32_t took = 0;
+    CHECK(rig.net.runUntil([&] {
+        if (rig.ts[b]->isReference()) {
+            took = rig.net.now();
+            return true;
+        }
+        return false;
+    }, 10000));
+    CHECK(took >= t0 + 5000);   // the takeover delay, no earlier
+    CHECK(took <= t0 + 5002);   // and not later: the next tick after it
+
+    CHECK(rig.net.runUntil([&] {
+        return rig.ts[c]->status().reference == rig.ids[b] && rig.ts[c]->synced();
+    }, 10000));
+    CHECK(!rig.ts[c]->isReference());  // b, the lower MAC, beat c to it
+    CHECK(rig.ts[a]->isReference());   // a never heard its own withdrawal
+    CHECK(rig.watch(c, a, 5000) < 2 * kHopUs);  // continuity against a's clock
+}
+
 TEST(timesync_elects_and_synchronizes_over_beacons) {
     // No discovery on the carrier: offers go out as beacons. Four candidates
     // agree on one reference, the lowest MAC, and keep its time when it goes.
