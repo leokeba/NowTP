@@ -670,6 +670,109 @@ TEST(timesync_a_withdrawn_reference_yields_to_the_next_candidate) {
     CHECK(rig.watch(c, a, 5000) < 2 * kHopUs);  // continuity against a's clock
 }
 
+// Below every MAC the sim assigns (02:00:00:00:00:xx).
+Mac lowMac(uint8_t last) {
+    Mac m;
+    const uint8_t b[6] = {0x01, 0xde, 0xad, 0xbe, 0xef, last};
+    memcpy(m.bytes, b, sizeof(b));
+    return m;
+}
+
+TEST(timesync_the_offers_table_keeps_the_candidates_in_line) {
+    // Sixteen offers is all a TimeSync tracks. A new one gets in only if it
+    // is acting or lower than the largest non-acting offer, which is the
+    // victim; which one was evicted shows in when the candidate takes over:
+    // after the takeover delay times one plus the candidates ahead of it —
+    // synchronized offers count whatever their MAC, the others only below
+    // its own.
+    auto found = [](TimeRig& rig, size_t me, const Mac& mac, bool candidate, bool synced) {
+        PeerInfo p;
+        p.mac = mac;
+        p.timeCandidate = candidate;
+        p.timeSynced = synced;
+        rig.ts[me]->onPeerEvent(PeerEvent::Found, p, rig.net.now());
+    };
+    // Fills the table with seven candidates below self and nine above.
+    auto fill = [&](TimeRig& rig) -> size_t {
+        size_t me = rig.add(TimeRole::Candidate, 1234ull, 0);
+        rig.start();
+        for (uint8_t k = 1; k <= 7; ++k) found(rig, me, lowMac(k), true, false);
+        for (uint8_t k = 0x41; k <= 0x49; ++k) found(rig, me, deviceMac(k), true, false);
+        return me;
+    };
+    // How long after the table is full the candidate takes over.
+    auto tookMs = [](TimeRig& rig, size_t me) {
+        uint32_t t0 = rig.net.now();
+        uint32_t took = 0;
+        bool ok = rig.net.runUntil([&] {
+            if (rig.ts[me]->isReference()) {
+                took = rig.net.now();
+                return true;
+            }
+            return false;
+        }, 60000);
+        // Signed: the ms clock wraps within the run.
+        return ok ? static_cast<int64_t>(static_cast<int32_t>(took - t0)) : -1ll;
+    };
+
+    // Seven ahead: the takeover is after eight delays.
+    {
+        TimeRig rig;
+        int64_t took = tookMs(rig, fill(rig));
+        CHECK(took >= 8ll * 5000 && took <= 8ll * 5000 + 2);
+    }
+
+    // A synchronized offer above the largest is dropped: still eight.
+    {
+        TimeRig rig;
+        size_t me = fill(rig);
+        found(rig, me, deviceMac(0x50), true, true);
+        int64_t took = tookMs(rig, me);
+        CHECK(took >= 8ll * 5000 && took <= 8ll * 5000 + 2);
+    }
+
+    // A synchronized offer below the largest evicts the largest non-acting
+    // one and counts as ahead: nine. Had it evicted a lower-MAC candidate
+    // instead, the takeover would still be at eight.
+    {
+        TimeRig rig;
+        size_t me = fill(rig);
+        found(rig, me, deviceMac(0x21), true, true);
+        int64_t took = tookMs(rig, me);
+        CHECK(took >= 9ll * 5000 && took <= 9ll * 5000 + 2);
+    }
+}
+
+TEST(timesync_an_acting_offer_is_never_the_offers_table_victim) {
+    // The table is full and a new offer arrives: the acting reference in it
+    // is never evicted, even though its MAC is the largest of all. The
+    // follower keeps following it instead of taking over on its own.
+    TimeRig rig;
+    size_t me = rig.add(TimeRole::Candidate, 1234ull, 0);
+    rig.start();
+    const Mac r = deviceMac(0x7F);  // the acting reference, largest MAC of all
+    auto found = [&](const Mac& mac, bool candidate, bool synced, bool reference = false) {
+        PeerInfo p;
+        p.mac = mac;
+        p.timeReference = reference;
+        p.timeCandidate = candidate;
+        p.timeSynced = synced;
+        rig.ts[me]->onPeerEvent(PeerEvent::Found, p, rig.net.now());
+    };
+    found(r, false, true, true);
+    for (uint8_t k = 1; k <= 7; ++k) found(lowMac(k), true, false);
+    for (uint8_t k = 0x41; k <= 0x48; ++k) found(deviceMac(k), true, false);
+    CHECK(rig.ts[me]->status().reference == r);
+
+    // The table is full: the newcomer evicts the largest non-acting offer,
+    // not the acting one.
+    found(deviceMac(0x21), true, true);
+    CHECK(rig.ts[me]->status().reference == r);
+    rig.net.run(11 * 5000);  // well past its own takeover deadline
+    CHECK(!rig.ts[me]->isReference());
+    CHECK(rig.ts[me]->status().reference == r);
+}
+
 TEST(timesync_elects_and_synchronizes_over_beacons) {
     // No discovery on the carrier: offers go out as beacons. Four candidates
     // agree on one reference, the lowest MAC, and keep its time when it goes.
