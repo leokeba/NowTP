@@ -166,6 +166,29 @@ TEST(send_fails_when_destination_frame_size_shrinks) {
     CHECK(inbox.messages.empty());
 }
 
+// The re-cut of a queued message can overflow the 16-bit fragment count when
+// the destination's frame size shrinks to almost nothing: the message must
+// fail with TooLarge instead of being cut into more than 0xFFFF fragments.
+TEST(send_fails_too_large_when_frame_size_shrinks) {
+    sim::Network net;
+    Config big;
+    big.maxMessageSize = 65535;
+    big.maxTxBytes = 70000;
+    big.maxTxBytesPerPeer = 70000;
+    size_t a = net.addNode(big), b = net.addNode();
+    Inbox inbox;
+    net.engine(b).listen(1, inbox.handler());
+    Outcome out;
+    auto msg = pattern(65535);
+    CHECK(net.engine(a).send(net.mac(b), 1, msg.data(), msg.size(), reliable(), out.handler(), net.now()) ==
+          Status::Ok);
+    Mac mb = net.mac(b);
+    net.node(a).link.sizeFor = [mb](const Mac& dst) { return dst == mb ? wire::kFragmentHeaderSize + 1 : 250u; };
+    CHECK(net.runUntil([&] { return out.done; }));
+    CHECK(out.status == Status::TooLarge);
+    CHECK(inbox.messages.empty());
+}
+
 // An absent peer's frames take ~100 ms each to fail. Messages to it must not
 // hold up other destinations, or fill the queue for them.
 TEST(absent_peer_does_not_block_others) {
