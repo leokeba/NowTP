@@ -333,6 +333,35 @@ TEST(receiver_drops_message_over_its_own_limit) {
     CHECK_EQ(net.engine(b).stats().messagesReceived, 0u);
 }
 
+// A crafted or corrupted fragment stream can reassemble to fewer bytes than
+// the trailing CRC every message must carry; a real sender always appends it,
+// so only injected frames reach this check. The stream is invalid and must be
+// dropped.
+TEST(stream_shorter_than_its_crc_is_dropped) {
+    sim::Network net;
+    size_t b = net.addNode();
+    Inbox inbox;
+    net.engine(b).listen(1, inbox.handler());
+    auto frag = [](uint16_t id, uint16_t index) {
+        wire::Header h;
+        h.type = wire::Type::Fragment;
+        h.port = 1;
+        h.messageId = id;
+        h.index = index;
+        h.count = 2;
+        std::vector<uint8_t> f(wire::kFragmentHeaderSize);
+        wire::encodeHeader(h, f.data());
+        f.push_back(0xAB);  // one payload byte: the stream reassembles to 2 bytes
+        return f;
+    };
+    Mac src{{0x06, 0, 0, 0, 0, 9}};
+    net.inject(b, src, frag(7, 0));
+    net.inject(b, src, frag(7, 1));
+    CHECK(inbox.messages.empty());
+    CHECK_EQ(net.engine(b).stats().framesInvalid, 1u);
+    CHECK_EQ(net.engine(b).stats().messagesDropped, 1u);
+}
+
 TEST(ports_are_independent) {
     sim::Network net;
     size_t a = net.addNode(), b = net.addNode();
