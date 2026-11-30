@@ -307,6 +307,32 @@ TEST(no_listener_drops_message) {
     CHECK_EQ(net.engine(b).stats().messagesReceived, 0u);
 }
 
+// A receiver with a smaller maxMessageSize than its peer accepts and reassembles
+// a message that passes its CRC but exceeds its own limit: it must be dropped at
+// completion, not delivered, and the reliable sender times out waiting for an
+// ack (the drop sends none).
+TEST(receiver_drops_message_over_its_own_limit) {
+    sim::Network net;
+    Config small;
+    small.maxMessageSize = 300;
+    size_t a = net.addNode(), b = net.addNode(small);
+    Inbox inbox;
+    net.engine(b).listen(1, inbox.handler());
+    Outcome out;
+    // 305 lies in (300, 300 + kAuthTrailerSize]: the band that passes the
+    // reassembly size check and the CRC but exceeds b's limit.
+    auto msg = pattern(305);
+    CHECK(net.engine(a).send(net.mac(b), 1, msg.data(), msg.size(), reliable(), out.handler(), net.now()) ==
+          Status::Ok);
+    CHECK(net.runUntil([&] { return out.done; }));
+    CHECK(out.status == Status::Timeout);
+    CHECK(inbox.messages.empty());
+    // Every retry reassembles and drops again: the drop sends no ack, so the
+    // sender cannot tell it from a lost message.
+    CHECK(net.engine(b).stats().messagesDropped >= 1u);
+    CHECK_EQ(net.engine(b).stats().messagesReceived, 0u);
+}
+
 TEST(ports_are_independent) {
     sim::Network net;
     size_t a = net.addNode(), b = net.addNode();
