@@ -367,6 +367,49 @@ TEST(deep_discovery_channel_locked) {
     CHECK(report.nodes.empty());
 }
 
+// A deep discovery scan records where each node lives: a peer that states
+// its channel in its announcement is placed on the stated channel, and a
+// peer heard on two channels (a strong signal leaking into an adjacent one)
+// keeps the strongest reception. The case leaves opt.channels empty, so the
+// built-in list of all channels is used.
+TEST(deep_discovery_places_nodes_by_stated_channel_and_signal) {
+    DiagRig rig;
+    size_t a = rig.add("scanner");
+    size_t b = rig.add("leaker");  // on channel 6, never states its channel
+    size_t c = rig.add("stated");  // stays home and states it in announcements
+    rig.net.node(b).radio.chan = 6;
+    // b's signal leaks into the adjacent channel: first heard weakly, then
+    // more strongly, so the strongest reception must win.
+    int seenB = 0;
+    rig.net.rssiModel = [&seenB, b](size_t from, size_t, float) {
+        return from == b ? (seenB++ == 0 ? -90 : -70) : -60;
+    };
+    // c tells its neighbours which channel it is on.
+    rig.disc[c]->setChannelInfo(1, true, rig.net.now());
+    rig.startDiscovery();
+
+    DeepDiscoveryOptions opt;
+    opt.checkLongRange = false;  // channels left empty: the built-in list of 1-13
+    DeepDiscoveryReport report;
+    CHECK(rig.diag[a]->deepDiscover(opt, report) == Status::Ok);
+
+    auto node = [&](size_t i) -> const DiscoveredNode* {
+        for (const DiscoveredNode& n : report.nodes) {
+            if (n.mac == rig.net.mac(i)) return &n;
+        }
+        return nullptr;
+    };
+    // c states channel 1 in its announcements: it is placed there and, being
+    // on our channel, is compatible.
+    CHECK(node(c) && node(c)->channel == 1);
+    CHECK(node(c)->compatible);
+    // b never states a channel and was heard on 6, first at -90 then at -70:
+    // the strongest reception wins.
+    CHECK(node(b) && node(b)->channel == 6);
+    CHECK_EQ(node(b)->rssi, static_cast<int8_t>(-70));
+    CHECK(!node(b)->compatible);
+}
+
 TEST(diag_rejects_oversized_burst_requests) {
     DiagRig rig;
     size_t a = rig.add();
