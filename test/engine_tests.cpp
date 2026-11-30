@@ -145,6 +145,27 @@ TEST(unicast_link_failure_reports_send_failed) {
     CHECK_EQ(net.log.size(), 1u + net.engine(a).config().frameRetries);
 }
 
+// A destination's frame size may shrink after a message is queued for it (the
+// peer re-announces smaller, or is lost and falls back to the default): when
+// even one fragment no longer fits, the message must fail with LinkError
+// instead of being sent as over-size fragments.
+TEST(send_fails_when_destination_frame_size_shrinks) {
+    sim::Network net;
+    size_t a = net.addNode(), b = net.addNode();
+    Inbox inbox;
+    net.engine(b).listen(1, inbox.handler());
+    Outcome out;
+    auto msg = pattern(600);  // three fragments at the default 250-byte frames
+    CHECK(net.engine(a).send(net.mac(b), 1, msg.data(), msg.size(), reliable(), out.handler(), net.now()) ==
+          Status::Ok);
+    CHECK_EQ(net.log.size(), 1u);  // frame 0 of the old cut went out at once
+    Mac mb = net.mac(b);
+    net.node(a).link.sizeFor = [mb](const Mac& dst) { return dst == mb ? wire::kFragmentHeaderSize : 250u; };
+    CHECK(net.runUntil([&] { return out.done; }));
+    CHECK(out.status == Status::LinkError);
+    CHECK(inbox.messages.empty());
+}
+
 // An absent peer's frames take ~100 ms each to fail. Messages to it must not
 // hold up other destinations, or fill the queue for them.
 TEST(absent_peer_does_not_block_others) {
