@@ -502,6 +502,35 @@ TEST(completion_observer_replaces_the_previous_one) {
     CHECK(second[0] == std::make_pair(2u, Status::Ok));
 }
 
+// An ack whose status byte is not one of the defined ones (Complete,
+// Missing, Rejected, Busy) must be ignored: it neither completes nor
+// refuses the in-flight message, which goes on to complete normally when
+// the real ack arrives.
+TEST(ack_with_an_invalid_status_is_ignored) {
+    sim::Network net;
+    size_t a = net.addNode(), b = net.addNode();
+    Inbox inbox;
+    net.engine(b).listen(1, inbox.handler());
+    Outcome out;
+    auto msg = pattern(100);
+    uint32_t id = 0;
+    CHECK(net.engine(a).send(net.mac(b), 1, msg.data(), msg.size(), reliable(), out.handler(), net.now(), &id) ==
+          Status::Ok);
+    // Feed a an ack from b carrying a status no implementation would send.
+    wire::Header h;
+    h.type = wire::Type::Ack;
+    h.port = 1;
+    h.messageId = static_cast<uint16_t>(id);
+    std::vector<uint8_t> f(wire::kCommonHeaderSize);
+    wire::encodeHeader(h, f.data());
+    f.push_back(4);  // beyond Busy: no such AckStatus
+    net.inject(a, net.mac(b), f);
+    CHECK_EQ(net.engine(a).stats().framesInvalid, 1u);
+    CHECK(net.runUntil([&] { return out.done; }));
+    CHECK(out.status == Status::Ok);  // ignored, not a refusal: the real ack completes it
+    CHECK(inbox.messages.size() == 1u);
+}
+
 TEST(ports_are_independent) {
     sim::Network net;
     size_t a = net.addNode(), b = net.addNode();
