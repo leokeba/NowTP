@@ -212,6 +212,31 @@ TEST(diag_finds_rate_failures) {
     CHECK(!DiagRig::has(d.issues, IssueKind::RateFailsForward));
 }
 
+// Our broadcast frames never reach the peer (the unicast control traffic
+// does), so no tested power works for our transmitter: diagnose() must say
+// DoesNotHearUs, not a rate problem, and still flag the weak signal in the
+// other direction.
+TEST(diag_reports_does_not_hear_us_and_weak_signal) {
+    DiagRig rig;
+    size_t a = rig.add(), b = rig.add();
+    // Every broadcast from a is lost (all of its measurement bursts), while
+    // its unicasts get through, so b still answers the control traffic.
+    rig.net.dropIf = [a](const sim::Frame& f) { return f.from == a && f.dst.isBroadcast(); };
+    // b's frames arrive weakly.
+    rig.net.rssiModel = [b](size_t from, size_t, float) { return from == b ? -85 : -60; };
+
+    LinkDiagnosis d;
+    CHECK(rig.diag[a]->diagnose(rig.net.mac(b), d) == Status::Ok);
+    CHECK(d.responds);
+    // Nothing a sent was received at any tested power, but this is not a
+    // rate problem: the peer's transmitter measures fine.
+    CHECK(d.ours.dsssDbm < 0);
+    CHECK(d.theirs.dsssDbm > 0);
+    CHECK(DiagRig::has(d.issues, IssueKind::DoesNotHearUs, true));
+    // b's frames arrive at -85 dBm: weak signal.
+    CHECK(DiagRig::has(d.issues, IssueKind::WeakSignal));
+}
+
 TEST(diag_optimize_picks_fastest_reliable_rates) {
     DiagRig rig;
     DiagnosticsConfig tunable;
