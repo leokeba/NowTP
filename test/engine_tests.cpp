@@ -388,6 +388,23 @@ TEST(last_fragment_probe_fits_into_small_rx_budget) {
     CHECK_EQ(net.engine(b).memory().rxMessages, 1u);
 }
 
+// sendBuffer() takes a malloc()ed buffer and grows it in place when it lacks
+// the frame headroom; when the heap cannot grow it, the message must fail
+// with NoMemory and the buffer is still freed by the engine (as in every
+// case).
+TEST(send_buffer_returns_no_memory_when_realloc_fails) {
+    sim::Network net;
+    size_t a = net.addNode(), b = net.addNode();
+    const size_t len = 300;
+    auto msg = pattern(len);
+    uint8_t* buf = static_cast<uint8_t*>(std::malloc(len));  // no headroom: forces a realloc
+    std::memcpy(buf, msg.data(), len);
+    testing::setHeapLimit(testing::heapUsed());  // nothing left for NowTP's malloc
+    Status st = net.engine(a).sendBuffer(net.mac(b), 1, buf, len, len, SendOptions(), nullptr, net.now());
+    testing::setHeapLimit(0);
+    CHECK(st == Status::NoMemory);
+}
+
 TEST(ports_are_independent) {
     sim::Network net;
     size_t a = net.addNode(), b = net.addNode();
