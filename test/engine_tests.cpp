@@ -405,6 +405,25 @@ TEST(send_buffer_returns_no_memory_when_realloc_fails) {
     CHECK(st == Status::NoMemory);
 }
 
+// When the radio reports a queued control frame as busy (QueueFull), the
+// engine must hold it and back off rather than discard it: the ack goes out
+// once the link frees up, and the sender's message completes normally.
+TEST(control_frames_are_held_while_the_link_is_busy) {
+    sim::Network net;
+    size_t a = net.addNode(), b = net.addNode();
+    Inbox inbox;
+    net.engine(a).listen(1, inbox.handler());
+    Outcome out;
+    auto msg = pattern(100);
+    // Two busy reports: the ack's first two attempts fail, then it goes out.
+    net.node(a).link.busyReplies = 2;
+    CHECK(net.engine(b).send(net.mac(a), 1, msg.data(), msg.size(), reliable(), out.handler(), net.now()) ==
+          Status::Ok);
+    CHECK(net.runUntil([&] { return out.done; }));
+    CHECK(out.status == Status::Ok);
+    CHECK(inbox.messages.size() == 1u);
+}
+
 TEST(ports_are_independent) {
     sim::Network net;
     size_t a = net.addNode(), b = net.addNode();
