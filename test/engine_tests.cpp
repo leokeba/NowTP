@@ -447,6 +447,29 @@ TEST(control_frame_failed_when_peer_table_is_full) {
     CHECK(net.engine(a).stats().framesFailed >= 1u);
 }
 
+// When the radio cannot register a unicast destination at all (its peer
+// table is full of pinned entries), the first data frame fails with
+// LinkError and the engine gives up on the message at once: the failure is
+// reported through the completion handler, without any retry.
+TEST(data_frame_failed_when_peer_table_is_full) {
+    sim::Network net;
+    size_t a = net.addNode(), b = net.addNode();
+    Inbox inbox;
+    net.engine(a).listen(1, inbox.handler());
+    // Fill b's (the sender's) peer table with pinned entries so use() can
+    // never evict room for a.
+    net.node(b).link.driver.capacity = 20;
+    for (int i = 0; i < 20; ++i) net.node(b).link.peers.pin(Mac{{0x78, 0, 0, 0, 0, uint8_t(i)}});
+    Outcome out;
+    auto msg = pattern(100);
+    CHECK(net.engine(b).send(net.mac(a), 1, msg.data(), msg.size(), reliable(), out.handler(), net.now()) ==
+          Status::Ok);
+    CHECK(out.done);  // completed inside send(): no retry, no timeout wait
+    CHECK(out.status == Status::LinkError);
+    CHECK(inbox.messages.empty());
+    CHECK(net.engine(b).stats().framesFailed >= 1u);
+}
+
 TEST(ports_are_independent) {
     sim::Network net;
     size_t a = net.addNode(), b = net.addNode();
