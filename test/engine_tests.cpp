@@ -424,6 +424,29 @@ TEST(control_frames_are_held_while_the_link_is_busy) {
     CHECK(inbox.messages.size() == 1u);
 }
 
+// When the radio cannot register a peer at all (its table is full of pinned
+// entries), sending a control frame fails with LinkError and the engine drops
+// it: no ack ever reaches the sender, whose message times out even though the
+// receiver delivered it.
+TEST(control_frame_failed_when_peer_table_is_full) {
+    sim::Network net;
+    size_t a = net.addNode(), b = net.addNode();
+    Inbox inbox;
+    net.engine(a).listen(1, inbox.handler());
+    // Fill a's peer table with pinned entries so use() can never evict room
+    // for b (capacity 0 models no table at all, so set it first).
+    net.node(a).link.driver.capacity = 20;
+    for (int i = 0; i < 20; ++i) net.node(a).link.peers.pin(Mac{{0x77, 0, 0, 0, 0, uint8_t(i)}});
+    Outcome out;
+    auto msg = pattern(100);
+    CHECK(net.engine(b).send(net.mac(a), 1, msg.data(), msg.size(), reliable(), out.handler(), net.now()) ==
+          Status::Ok);
+    CHECK(net.runUntil([&] { return out.done; }));
+    CHECK(out.status == Status::Timeout);
+    CHECK(inbox.messages.size() == 1u);
+    CHECK(net.engine(a).stats().framesFailed >= 1u);
+}
+
 TEST(ports_are_independent) {
     sim::Network net;
     size_t a = net.addNode(), b = net.addNode();
