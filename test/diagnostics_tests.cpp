@@ -47,6 +47,41 @@ void injectApply(sim::Network& net, size_t to, const Mac& src) {
     net.run(500);
 }
 
+// Two nodes whose blocking procedures run under one scheduler, so they
+// overlap in time as on real hardware: each node gets its own host.
+struct BusyRig {
+    sim::Network net{11};
+    sim::Scheduler sched{net};
+    std::vector<std::unique_ptr<Diagnostics>> diag;
+    std::vector<std::unique_ptr<Discovery>> disc;
+    std::vector<std::unique_ptr<sim::Scheduler::Host>> hosts;
+
+    size_t add(const std::string& name = "", const Config& cfg = Config(), uint16_t maxFrame = 1470,
+               const DiagnosticsConfig& dc = DiagnosticsConfig()) {
+        size_t i = net.addNode(cfg);
+        hosts.emplace_back(new sim::Scheduler::Host(sched));
+        diag.emplace_back(new Diagnostics(net.engine(i), net.node(i).radio, *hosts.back(), dc));
+        diag.back()->start();
+        DiscoveryConfig dcfg;
+        dcfg.name = name.empty() ? "n" + std::to_string(i) : name;
+        disc.emplace_back(new Discovery(net.engine(i), dcfg, maxFrame, [this] { return static_cast<uint32_t>(net.rng()()); }));
+        diag.back()->setDiscovery(disc.back().get());
+        Diagnostics* d = diag.back().get();
+        Discovery* ds = disc.back().get();
+        net.tickers.push_back(sim::Ticker(
+            [d, ds](uint32_t now) {
+                d->tick(now);
+                ds->tick(now);
+            },
+            [d, ds](Deadline& dl) {
+                d->nextTick(dl);
+                ds->nextTick(dl);
+            },
+            i));
+        return i;
+    }
+};
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -394,6 +429,83 @@ TEST(diag_burst_safety_net_deadline) {
     Deadline d3(rig.net.now());
     rig.diag[b]->nextTick(d3);
     CHECK(!d3.set());
+}
+
+// A peer running its own procedure answers burst and apply requests with
+// "busy", so the requester sees the busy flag and yields: while b measures a
+// (forward only, which needs no answer from a's procedures) for as long as a
+// takes, a asks b for a burst (expecting the busy kBurstAck) and then tries
+// to apply settings on b (expecting applied == false after 20 yielded tries).
+TEST(diag_busy_peer_answers_burst_and_apply_busy) {
+    BusyRig rig;
+    size_t a = rig.add();
+    DiagnosticsConfig tunable;
+    tunable.acceptRemoteTuning = true;
+    size_t b = rig.add("", Config(), 1470, tunable);
+    std::vector<ProbeStep> steps = {ProbeStep(PhyRate::B1M, 20), ProbeStep(PhyRate::G24M, 20)};
+
+    Status stA = Status::Cancelled, stB = Status::Cancelled;
+    LinkProfile p;
+    rig.sched.run({
+        [&] {  // b stays busy for the whole of a's procedure below.
+            uint32_t until = rig.net.now() + 32000;
+            std::vector<ProbeResult> fwd;
+            while (rig.net.now() < until) stB = rig.diag[b]->measure(rig.net.mac(a), steps, 5, &fwd, nullptr);
+        },
+        [&] {
+            sim::Scheduler::Host& h = *rig.hosts[a];
+            h.sleep(300);  // b is mid-measurement by now
+
+            // A burst request from a: b answers busy (type 5, kBurstAck; private enum).
+            // A message id a has never used: the duplicate filter would drop a
+            // frame from a that repeats one of a's real ids.
+            std::vector<uint8_t> payload = {4, 0xD0, 0x0F, 0, 5, 2, static_cast<uint8_t>(PhyRate::B1M), 80,
+                                             static_cast<uint8_t>(PhyRate::G24M), 80};
+            wire::Header hdr;
+            hdr.port = kDiagnosticsPort;
+            hdr.messageId = 0x7777;
+            std::vector<uint8_t> f(wire::kCommonHeaderSize);
+            wire::encodeHeader(hdr, f.data());
+            f.insert(f.end(), payload.begin(), payload.end());
+            rig.net.inject(b, rig.net.mac(a), f);
+
+            // Apply on b (type 6, kApply): the caller gets applied == false.
+            OptimizeOptions opt;
+            LinkDiagnosis known;
+            known.peer = rig.net.mac(b);
+            known.responds = true;
+            known.requestPowerDbm = 20.0f;
+            known.replyPowerDbm = 20.0f;
+            known.ours.limitDbm = 20.0f;
+            known.ours.dsssDbm = 20.0f;
+            known.ours.ofdmDbm = 20.0f;
+            known.theirs.limitDbm = 20.0f;
+            known.theirs.dsssDbm = 20.0f;
+            known.theirs.ofdmDbm = 20.0f;
+            stA = rig.diag[a]->optimize(rig.net.mac(b), opt, p, &known);
+        },
+    });
+
+    // The burst request met a busy peer: the reply carries the busy bit.
+    bool sawBusyBurstAck = false;
+    for (const sim::Frame& f : rig.net.log) {
+        if (f.from != b) continue;
+        wire::Header h;
+        size_t off = 0;
+        if (!wire::decodeHeader(f.data.data(), f.data.size(), h, off) || h.port != kDiagnosticsPort) continue;
+        const uint8_t* d = f.data.data() + off;
+        if (f.data.size() >= off + 6 && d[0] == 5 /* kBurstAck */ && d[1] == 0xD0 && d[2] == 0x0F && (d[5] & 1)) {
+            sawBusyBurstAck = true;
+        }
+    }
+    CHECK(sawBusyBurstAck);
+
+    // The apply met the same busy peer: after 20 yielded tries the caller
+    // gets Ok with applied == false, and b's own procedure finished normally.
+    CHECK(stA == Status::Ok);
+    CHECK(!p.applied);
+    CHECK(p.verified);
+    CHECK(stB == Status::Ok);
 }
 
 TEST(diag_random_payloads_do_not_crash) {
