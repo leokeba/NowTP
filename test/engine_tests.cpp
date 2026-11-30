@@ -362,6 +362,32 @@ TEST(stream_shorter_than_its_crc_is_dropped) {
     CHECK_EQ(net.engine(b).stats().messagesDropped, 1u);
 }
 
+// When only the last fragment of a message arrives first (the earlier ones
+// were lost), the receiver cannot know the fragment size and assumes full
+// frames; if that estimate exceeds maxRxBytes, admission clamps it to the
+// budget instead of refusing, so the probe is held for its sender.
+TEST(last_fragment_probe_fits_into_small_rx_budget) {
+    sim::Network net;
+    Config small;
+    small.maxRxBytes = 600;
+    size_t a = net.addNode(), b = net.addNode(small);
+    Inbox inbox;
+    net.engine(b).listen(1, inbox.handler());
+    Mac mb = net.mac(b);
+    net.dropIf = [mb](const sim::Frame& f) {
+        if (f.dst != mb) return false;
+        wire::Header h;
+        size_t off;
+        if (!wire::decodeHeader(f.data.data(), f.data.size(), h, off)) return false;
+        return h.type == wire::Type::Fragment && h.index + 1 != h.count;  // lose every but the last fragment
+    };
+    auto msg = pattern(700);  // three fragments of 241 bytes at the default mtu
+    CHECK(net.engine(a).send(net.mac(b), 1, msg.data(), msg.size(), SendOptions(), nullptr, net.now()) == Status::Ok);
+    net.run(20);
+    CHECK(inbox.messages.empty());
+    CHECK_EQ(net.engine(b).memory().rxMessages, 1u);
+}
+
 TEST(ports_are_independent) {
     sim::Network net;
     size_t a = net.addNode(), b = net.addNode();
