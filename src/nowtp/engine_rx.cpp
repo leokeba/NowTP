@@ -443,7 +443,10 @@ void Engine::completeRx(RxMessage* rx, uint32_t now) {
     }
     if (heard_) heard_(owned->src, authenticated, now);
     if (len > config_.maxMessageSize) {
+        // Over this node's limit in the room kept for a trailer: refused, as a
+        // message too large to place is, rather than left to time out.
         stats_.messagesDropped++;
+        if (reliable) queueAck(owned->src, owned->port, owned->id, owned->flags, AckStatus::Rejected, nullptr);
         return;
     }
     // The trailer follows the payload, in a buffer the handler may take or free.

@@ -308,10 +308,10 @@ TEST(no_listener_drops_message) {
 }
 
 // A receiver with a smaller maxMessageSize than its peer accepts and reassembles
-// a message that passes its CRC but exceeds its own limit: it must be dropped at
-// completion, not delivered, and the reliable sender times out waiting for an
-// ack (the drop sends none).
-TEST(receiver_drops_message_over_its_own_limit) {
+// a message that passes its CRC but exceeds its own limit: it must not be
+// delivered, and a reliable sender is told rejected (docs/PROTOCOL.md), as for
+// a message too large to place, rather than left to retry until it times out.
+TEST(receiver_rejects_message_over_its_own_limit) {
     sim::Network net;
     Config small;
     small.maxMessageSize = 300;
@@ -325,11 +325,9 @@ TEST(receiver_drops_message_over_its_own_limit) {
     CHECK(net.engine(a).send(net.mac(b), 1, msg.data(), msg.size(), reliable(), out.handler(), net.now()) ==
           Status::Ok);
     CHECK(net.runUntil([&] { return out.done; }));
-    CHECK(out.status == Status::Timeout);
+    CHECK(out.status == Status::Rejected);
     CHECK(inbox.messages.empty());
-    // Every retry reassembles and drops again: the drop sends no ack, so the
-    // sender cannot tell it from a lost message.
-    CHECK(net.engine(b).stats().messagesDropped >= 1u);
+    CHECK_EQ(net.engine(b).stats().messagesDropped, 1u);  // once: no retries
     CHECK_EQ(net.engine(b).stats().messagesReceived, 0u);
 }
 
