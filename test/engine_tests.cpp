@@ -470,6 +470,38 @@ TEST(data_frame_failed_when_peer_table_is_full) {
     CHECK(net.engine(b).stats().framesFailed >= 1u);
 }
 
+// Setting a completion observer for a port that already has one replaces it
+// in place: only the newest observer sees the outcomes from then on.
+TEST(completion_observer_replaces_the_previous_one) {
+    sim::Network net;
+    size_t a = net.addNode(), b = net.addNode();
+    Inbox inbox;
+    net.engine(b).listen(1, inbox.handler());
+    std::vector<std::pair<uint32_t, Status>> first, second;
+    net.engine(a).observeCompletions(1, [&](uint32_t tag, Status st) {
+        testing::HeapExempt app;
+        first.push_back(std::make_pair(tag, st));
+    });
+    auto msg = pattern(100);
+    SendOptions o = reliable();
+    o.tag = 1;
+    CHECK(net.engine(a).send(net.mac(b), 1, msg.data(), msg.size(), o, nullptr, net.now()) == Status::Ok);
+    CHECK(net.runUntil([&] { return first.size() == 1u; }));
+    // Replace the observer for port 1.
+    net.engine(a).observeCompletions(1, [&](uint32_t tag, Status st) {
+        testing::HeapExempt app;
+        second.push_back(std::make_pair(tag, st));
+    });
+    o.tag = 2;
+    CHECK(net.engine(a).send(net.mac(b), 1, msg.data(), msg.size(), o, nullptr, net.now()) == Status::Ok);
+    CHECK(net.runUntil([&] { return second.size() == 1u; }));
+    net.run(100);
+    CHECK_EQ(first.size(), 1u);  // the replaced observer sees nothing more
+    CHECK(first[0] == std::make_pair(1u, Status::Ok));
+    CHECK_EQ(second.size(), 1u);
+    CHECK(second[0] == std::make_pair(2u, Status::Ok));
+}
+
 TEST(ports_are_independent) {
     sim::Network net;
     size_t a = net.addNode(), b = net.addNode();
