@@ -508,6 +508,41 @@ TEST(diag_busy_peer_answers_burst_and_apply_busy) {
     CHECK(stB == Status::Ok);
 }
 
+// A measure whose reverse part keeps meeting a busy peer yields (serving the
+// peer meanwhile) and gives up after 20 tries: the caller gets QueueFull, the
+// forward results are still there, and the reverse ones are absent.
+TEST(diag_measure_gives_up_on_a_busy_peer) {
+    BusyRig rig;
+    size_t a = rig.add();
+    size_t b = rig.add();
+    std::vector<ProbeStep> steps = {ProbeStep(PhyRate::B1M, 20), ProbeStep(PhyRate::G24M, 20)};
+
+    Status stA = Status::Cancelled, stB = Status::Cancelled;
+    std::vector<ProbeResult> fwd, rev;
+    rig.sched.run({
+        [&] {  // b stays busy past a's give-up below.
+            uint32_t until = rig.net.now() + 45000;
+            std::vector<ProbeResult> f;
+            while (rig.net.now() < until) stB = rig.diag[b]->measure(rig.net.mac(a), steps, 5, &f, nullptr);
+        },
+        [&] {
+            sim::Scheduler::Host& h = *rig.hosts[a];
+            h.sleep(300);  // b is mid-measurement by now
+            stA = rig.diag[a]->measure(rig.net.mac(b), steps, 5, &fwd, &rev);
+        },
+    });
+
+    CHECK(stA == Status::QueueFull);
+    // The forward part (a's own bursts, counted by b) completed before the
+    // reverse request met a busy peer.
+    CHECK_EQ(fwd.size(), steps.size());
+    for (const ProbeResult& pr : fwd) CHECK(pr.received > 0);
+    // No reverse results: the peer never ran the burst for a.
+    CHECK(rev.empty());
+    // b's own procedure finished normally when its time ran out.
+    CHECK(stB == Status::Ok);
+}
+
 TEST(diag_random_payloads_do_not_crash) {
     DiagRig rig;
     DiagnosticsConfig tunable;
