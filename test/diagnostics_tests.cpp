@@ -516,9 +516,10 @@ TEST(diag_busy_peer_answers_burst_and_apply_busy) {
     LinkProfile p;
     rig.sched.run({
         [&] {  // b stays busy for the whole of a's procedure below.
-            uint32_t until = rig.net.now() + 32000;
+            uint32_t start = rig.net.now();  // int32 difference: the ms clock wraps
             std::vector<ProbeResult> fwd;
-            while (rig.net.now() < until) stB = rig.diag[b]->measure(rig.net.mac(a), steps, 5, &fwd, nullptr);
+            while (static_cast<int32_t>(rig.net.now() - start) < 32000)
+                stB = rig.diag[b]->measure(rig.net.mac(a), steps, 5, &fwd, nullptr);
         },
         [&] {
             sim::Scheduler::Host& h = *rig.hosts[a];
@@ -589,9 +590,10 @@ TEST(diag_measure_gives_up_on_a_busy_peer) {
     std::vector<ProbeResult> fwd, rev;
     rig.sched.run({
         [&] {  // b stays busy past a's give-up below.
-            uint32_t until = rig.net.now() + 45000;
+            uint32_t start = rig.net.now();  // int32 difference: the ms clock wraps
             std::vector<ProbeResult> f;
-            while (rig.net.now() < until) stB = rig.diag[b]->measure(rig.net.mac(a), steps, 5, &f, nullptr);
+            while (static_cast<int32_t>(rig.net.now() - start) < 45000)
+                stB = rig.diag[b]->measure(rig.net.mac(a), steps, 5, &f, nullptr);
         },
         [&] {
             sim::Scheduler::Host& h = *rig.hosts[a];
