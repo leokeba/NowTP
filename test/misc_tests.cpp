@@ -977,6 +977,63 @@ TEST(stream_end_with_a_mismatching_checksum_is_rejected) {
     CHECK_EQ(rig.st[b]->incoming(), 0u);
 }
 
+// A stream message whose type byte matches none of the known ones is
+// ignored: no answer, no state touched. It arrives mid-transfer here, so
+// the case shows it disturbs nothing an active stream is doing.
+TEST(stream_message_with_an_unknown_type_is_ignored) {
+    StreamRig rig;
+    size_t a = rig.add(), b = rig.add();
+    std::vector<uint8_t> data = pattern(4096, 13);
+    Received& r = rig.receiver();
+    rig.st[b]->onIncoming(collectInto(r));
+    uint32_t id = 0;
+    Outcome& out = rig.outcome();
+    StreamOptions o;
+    o.chunkSize = 1024;  // four chunks
+    CHECK(rig.st[a]->send(rig.net.mac(b), static_cast<uint32_t>(data.size()),
+                          [&](uint32_t offset, uint8_t* buf, size_t n) {
+                              memcpy(buf, data.data() + offset, n);
+                              return true;
+                          },
+                          out.handler(), o, rig.net.now(), &id) == Status::Ok);
+    CHECK(id != 0x7777);  // the id the unknown message below pretends to be for
+    // Mid-transfer: the first chunk is written, the rest is in flight.
+    CHECK(rig.net.runUntil([&] { return r.data.size() >= o.chunkSize; }, 5000));
+    wire::Header h;
+    h.type = wire::Type::Single;
+    h.flags = wire::kFlagReliable;
+    h.port = kStreamPort;
+    h.messageId = 77;  // unused by a
+    std::vector<uint8_t> unknown(wire::kCommonHeaderSize + 5);
+    size_t off = wire::encodeHeader(h, unknown.data());
+    unknown[off] = 0x7F;  // not kOffer..kAbort
+    wire::putU32(unknown.data() + off + 1, 0x7777);
+    rig.net.inject(b, rig.net.mac(a), unknown);
+    CHECK(rig.net.runUntil([&] { return out.done && r.done; }, 30000));
+    CHECK(out.status == Status::Ok);
+    CHECK(r.status == Status::Ok);
+    CHECK(r.data == data);
+    int replies = 0, engineAcks = 0;
+    for (const sim::Frame& f : rig.net.log) {
+        wire::Header hh;
+        size_t off2;
+        if (!wire::decodeHeader(f.data.data(), f.data.size(), hh, off2)) continue;
+        if (hh.port != kStreamPort || f.from != b) continue;
+        uint8_t t = f.data[off2];
+        if ((t == 3 || t == 6 || t == 7) && wire::getU32(f.data.data() + off2 + 1) == 0x7777) {
+            replies++;  // a kReject, kResult or kAbort for the unknown message's id
+        }
+        if (hh.type == wire::Type::Ack && hh.messageId == 77 && f.data[off2] == 0) {
+            engineAcks++;  // the engine's Complete: it took the message, as any accepted one gets
+        }
+    }
+    CHECK_EQ(replies, 0);
+    CHECK_EQ(engineAcks, 1);
+    CHECK(rig.net.engine(b).stats().messagesRefused == 0);
+    CHECK_EQ(rig.st[a]->outgoing(), 0u);
+    CHECK_EQ(rig.st[b]->incoming(), 0u);
+}
+
 // A receiver whose heap can't hold a big window's reorder blocks refuses the
 // offer as busy, before it has told the sender anything else.
 TEST(stream_offer_refused_when_the_heap_cant_hold_its_blocks) {
