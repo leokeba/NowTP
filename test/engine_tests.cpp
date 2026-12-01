@@ -630,6 +630,42 @@ TEST(link_monitor_restores_power_when_no_lower_one_works) {
     CHECK(!rig.monitor->fallbackActive());
 }
 
+// The health table holds 20 peers; a 21st heard evicts the one heard least
+// recently, which stops counting as a one-way link (it is "absent" again).
+TEST(link_monitor_health_table_wraps_around) {
+    sim::Network net;
+    size_t a = net.addNode();
+    struct Host : LinkMonitor::Host {
+        std::vector<std::pair<LinkMonitor::Event, Mac>> events;
+        float txPower() const override { return 20.0f; }
+        void setTxPower(float) override {}
+        void linkEvent(LinkMonitor::Event e, const Mac& peer, float, float) override {
+            events.push_back(std::make_pair(e, peer));
+        }
+    } host;
+    LinkMonitor mon(net.engine(a), host);
+    mon.reset(false);  // no fallback: the one-way warning is what we observe
+    uint32_t t = net.now();
+    Mac m[LinkMonitor::kMaxPeers];
+    for (size_t i = 0; i < LinkMonitor::kMaxPeers; ++i) {
+        m[i] = Mac{{0x02, 0, 0, 0, 9, static_cast<uint8_t>(i)}};
+        mon.heard(m[i], t + static_cast<uint32_t>(i));  // staggered: i=0 is oldest
+    }
+    Mac newcomer = {{0x02, 0, 0, 0, 9, 20}};
+    mon.heard(newcomer, t + LinkMonitor::kMaxPeers);  // full: evicts m[0]
+    uint32_t now = t + LinkMonitor::kMaxPeers + 1;
+    for (int i = 0; i < LinkMonitor::kOneWayFailures; ++i) {
+        mon.sent(m[0], false, now);      // evicted: no longer tracked
+        mon.sent(m[5], false, now);      // kept: warns after 8 failures
+        mon.sent(newcomer, false, now);  // added by the wrap: warns too
+    }
+    CHECK_EQ(host.events.size(), 2u);
+    for (const auto& e : host.events) {
+        CHECK(e.first == LinkMonitor::Event::OneWay);
+        CHECK(e.second == m[5] || e.second == newcomer);
+    }
+}
+
 // A peer discovery finds is pinged until it acknowledges, up to three times:
 // with nothing else to send, that is what reveals a one-way link.
 TEST(link_monitor_checks_new_peers) {
