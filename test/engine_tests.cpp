@@ -850,3 +850,28 @@ TEST(engine_reports_its_next_work) {
     CHECK(!due().set());
     CHECK(net.ticksRun - before < net.now() / 4);  // both engines, every ms: 2 per ms
 }
+
+// The names are what operators read in logs: every value has one, no two
+// share it, and even a byte outside the set still gets a name.
+TEST(status_names_are_non_empty_and_unique) {
+    const Status values[] = {Status::Ok,         Status::InvalidArgument, Status::InvalidState, Status::TooLarge,
+                             Status::QueueFull,  Status::NoMemory,        Status::LinkError,    Status::SendFailed,
+                             Status::Timeout,    Status::Rejected,        Status::Superseded,   Status::Cancelled,
+                             Status::AuthFailed};
+    for (const Status s : values) CHECK(std::strlen(toString(s)) > 0);
+    for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); ++i)
+        for (size_t j = i + 1; j < sizeof(values) / sizeof(values[0]); ++j)
+            CHECK(std::strcmp(toString(values[i]), toString(values[j])) != 0);
+    CHECK(std::strcmp(toString(static_cast<Status>(255)), "Unknown") == 0);
+}
+
+TEST(link_monitor_event_names_are_non_empty_and_unique) {
+    const LinkMonitor::Event values[] = {LinkMonitor::Event::OneWay,        LinkMonitor::Event::FallbackStarted,
+                                         LinkMonitor::Event::PowerKept,     LinkMonitor::Event::PowerLowered,
+                                         LinkMonitor::Event::FallbackFailed};
+    for (const auto e : values) CHECK(std::strlen(toString(e)) > 0);
+    for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); ++i)
+        for (size_t j = i + 1; j < sizeof(values) / sizeof(values[0]); ++j)
+            CHECK(std::strcmp(toString(values[i]), toString(values[j])) != 0);
+    CHECK(std::strcmp(toString(static_cast<LinkMonitor::Event>(255)), "?") == 0);
+}

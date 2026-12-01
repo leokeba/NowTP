@@ -687,3 +687,21 @@ TEST(diag_remote_tuning_requires_authentication_with_a_key) {
     CHECK_EQ(rig.net.log.size(), before);  // no reply, no burst
     sec.stop();
 }
+
+// The names are what operators read in logs: every value has one, no two share it.
+TEST(issue_kind_names_are_non_empty_and_unique) {
+    const IssueKind values[] = {IssueKind::PeerUnresponsive,      IssueKind::DoesNotHearUs,
+                                IssueKind::HearsUsOnlyAtLowerPower, IssueKind::TxPowerLimited,
+                                IssueKind::OfdmPowerLimited,      IssueKind::PowerControlIneffective,
+                                IssueKind::RateFailsForward,      IssueKind::RateFailsReverse,
+                                IssueKind::WeakSignal,            IssueKind::OtherChannel,
+                                IssueKind::OtherNetworkId,        IssueKind::OtherProtocolVersion,
+                                IssueKind::LongRangeOnly,         IssueKind::LongRangeUnavailable,
+                                IssueKind::SmallFramesOnly,       IssueKind::ChannelScanUnavailable,
+                                IssueKind::ForeignTraffic};
+    for (const IssueKind k : values) CHECK(std::strlen(toString(k)) > 0);
+    for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); ++i)
+        for (size_t j = i + 1; j < sizeof(values) / sizeof(values[0]); ++j)
+            CHECK(std::strcmp(toString(values[i]), toString(values[j])) != 0);
+    CHECK(std::strcmp(toString(static_cast<IssueKind>(255)), "Unknown") == 0);
+}

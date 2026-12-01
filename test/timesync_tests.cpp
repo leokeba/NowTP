@@ -1092,3 +1092,13 @@ TEST(timesync_network_time_reads_from_another_task) {
     CHECK(reads.load() > 1000u);
     CHECK(absValue(rig.error(f, ref)) < kHopUs);
 }
+
+// The names are what operators read in logs: every value has one, no two share it.
+TEST(time_role_names_are_non_empty_and_unique) {
+    const TimeRole values[] = {TimeRole::Off, TimeRole::Follow, TimeRole::Candidate, TimeRole::Reference};
+    for (const TimeRole r : values) CHECK(std::strlen(toString(r)) > 0);
+    for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); ++i)
+        for (size_t j = i + 1; j < sizeof(values) / sizeof(values[0]); ++j)
+            CHECK(std::strcmp(toString(values[i]), toString(values[j])) != 0);
+    CHECK(std::strcmp(toString(static_cast<TimeRole>(255)), "?") == 0);
+}
