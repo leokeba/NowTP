@@ -105,6 +105,32 @@ TEST(peer_table_keeps_pinned_and_in_flight_peers) {
     CHECK_EQ(t.automatic(), 1u);
 }
 
+// The radio restarts and forgets every peer: the table drops its entries,
+// and a release held back for an in-flight frame goes with them.
+TEST(peer_table_clear_forgets_the_radio) {
+    sim::SimPeerDriver d;
+    d.capacity = 5;
+    PeerTable t(d);
+    Mac m[3];
+    for (uint8_t i = 0; i < 3; ++i) m[i] = Mac{{0x02, 0, 0, 0, 2, i}};
+    bool added = false;
+    CHECK(t.use(m[0], 1, added) == Status::Ok && added);
+    CHECK(d.add(m[1]) == PeerTable::Driver::Result::Ok);
+    t.pin(m[1]);
+    CHECK(t.use(m[2], 2, added) == Status::Ok && added);
+    t.setInFlight(m[2]);
+    t.release(m[2]);  // held back: a frame to it is in flight
+    CHECK(d.exists(m[2]));
+    size_t removed = d.removed;
+    t.clear();        // the radio forgot everything
+    d.table.clear();  // ...and so did its own table (a restart)
+    CHECK_EQ(t.automatic(), 0u);
+    t.clearInFlight();  // the deferred release goes with the entries
+    CHECK_EQ(d.removed, removed);  // no remove() call: nothing to release
+    added = false;
+    CHECK(t.use(m[0], 3, added) == Status::Ok && added);  // tracked again from scratch
+}
+
 TEST(table_holds_up_to_its_limit) {
     Table<std::string> t(3);
     CHECK(t.empty());
