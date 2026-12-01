@@ -159,6 +159,41 @@ TEST(peer_table_use_readds_a_peer_the_driver_lost) {
     CHECK(d.exists(m));
 }
 
+// A short heap can refuse to track a peer after it was registered with the
+// radio: use() rolls the registration back so nothing is left untracked.
+TEST(peer_table_use_rolls_back_when_tracking_fails) {
+    // No std::vector: an operator new past the limit aborts, as on the device.
+    struct FixedDriver : PeerTable::Driver {
+        Mac table[4] = {};
+        size_t n = 0, removed = 0;
+        Result add(const Mac& m) override {
+            for (size_t i = 0; i < n; ++i) if (table[i] == m) return Result::Ok;
+            if (n >= 4) return Result::Full;
+            table[n++] = m;
+            return Result::Ok;
+        }
+        void remove(const Mac& m) override {
+            for (size_t i = 0; i < n; ++i)
+                if (table[i] == m) { table[i] = table[--n]; removed++; return; }
+        }
+        bool exists(const Mac& m) const override {
+            for (size_t i = 0; i < n; ++i) if (table[i] == m) return true;
+            return false;
+        }
+    } d;
+    PeerTable t(d);
+    Mac m{{0x02, 0, 0, 0, 2, 9}};
+    bool added = false;
+    Status st;
+    {
+        testing::HeapLimit limit(0);  // nothing more may be taken
+        st = t.use(m, 1, added);
+    }
+    CHECK(st == Status::LinkError);
+    CHECK(!d.exists(m));  // rolled back: the radio has no untracked peer
+    CHECK_EQ(d.removed, 1u);
+}
+
 TEST(table_holds_up_to_its_limit) {
     Table<std::string> t(3);
     CHECK(t.empty());
