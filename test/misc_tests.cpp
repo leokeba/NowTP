@@ -1388,7 +1388,7 @@ TEST(stream_zero_timeout_uses_the_default_step_deadline) {
     rig.net.run(1);  // a processes the acknowledgement: its deadline is now for the answer.
     Deadline d(rig.net.now());
     rig.st[a]->nextTick(d);
-    CHECK_EQ(d.delay(), 10000u);  // kDefaultStreamTimeoutMs (named by the fix): the default step deadline, not "now"
+    CHECK_EQ(d.delay(), kDefaultStreamTimeoutMs);  // the default step deadline, not "now"
     uint32_t due = rig.net.now() + d.delay();
     // A second after the offer was acknowledged: still running...
     rig.net.run(1000);

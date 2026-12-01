@@ -180,6 +180,7 @@ Status Streams::send(const Mac& dst, uint32_t size, StreamReader read, StreamDon
     o->read.set(std::move(read));
     o->done.set(std::move(done));
     o->options = options;
+    if (o->options.timeoutMs == 0) o->options.timeoutMs = kDefaultStreamTimeoutMs;  // 0 is "the default"
     o->progress.set(options.progress);
     o->chunks.reserve(options.window);
 

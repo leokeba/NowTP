@@ -37,6 +37,10 @@ struct StreamSink {
 /// Decides whether to accept a stream; fills in `sink` and returns true to accept.
 using StreamAcceptor = std::function<bool(const StreamInfo& info, StreamSink& sink)>;
 
+/// The step deadline a stream uses when its StreamOptions::timeoutMs is 0:
+/// as for SendOptions::timeoutMs, 0 means "the default" there.
+constexpr uint32_t kDefaultStreamTimeoutMs = 10000;
+
 struct StreamOptions {
     uint8_t topic = 0;
     /// Delivered with the offer; at most kMaxHeader bytes.
@@ -48,7 +52,9 @@ struct StreamOptions {
     /// that arrived early.
     uint8_t window = 2;
     /// Deadline for each step: the answer to the offer, each chunk, the result.
-    uint32_t timeoutMs = 10000;
+    /// 0 uses kDefaultStreamTimeoutMs (as SendOptions::timeoutMs uses
+    /// Config::sendTimeoutMs).
+    uint32_t timeoutMs = kDefaultStreamTimeoutMs;
     /// Called as chunks are acknowledged, in the NowTP task.
     StreamProgress progress;
 };
