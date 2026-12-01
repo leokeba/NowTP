@@ -1345,6 +1345,117 @@ TEST(stream_waits_for_the_answer_until_its_deadline) {
     }
 }
 
+// timeoutMs = 0 means "the default" (kDefaultStreamTimeoutMs), not "now": a
+// stream sent with it waits the full step deadline for the answer, like one
+// with a nonzero timeout, instead of giving up at its first tick. The engine's
+// SendOptions::timeoutMs already treats 0 as "Config::sendTimeoutMs".
+TEST(stream_zero_timeout_uses_the_default_step_deadline) {
+    StreamRig rig;
+    size_t a = rig.add(), b = rig.add();
+    std::vector<uint8_t> data = pattern(100);
+    auto reader = [&](uint32_t offset, uint8_t* buf, size_t n) {
+        memcpy(buf, data.data() + offset, n);
+        return true;
+    };
+    Received& r = rig.receiver();
+    rig.st[b]->onIncoming(collectInto(r));
+    // b accepts, but its answer never reaches a: the offer completes and the
+    // stream waits for an accept that is dropped. (kAccept = 2, kReject = 3;
+    // the engine's Ack frames pass.)
+    rig.net.dropIf = [&](const sim::Frame& f) {
+        if (f.from != b || f.dst != rig.net.mac(a)) return false;
+        wire::Header h;
+        size_t off;
+        if (!wire::decodeHeader(f.data.data(), f.data.size(), h, off)) return false;
+        return h.type == wire::Type::Single && h.port == kStreamPort && (f.data[off] == 2 || f.data[off] == 3);
+    };
+    Outcome& out = rig.outcome();
+    StreamOptions o;
+    o.timeoutMs = 0;  // "the default", as for SendOptions::timeoutMs
+    CHECK(rig.st[a]->send(rig.net.mac(b), static_cast<uint32_t>(data.size()), reader, out.handler(), o,
+                          rig.net.now()) == Status::Ok);
+    auto offerAcked = [&] {
+        for (const sim::Frame& f : rig.net.log) {
+            if (f.from != b) continue;
+            wire::Header h;
+            size_t off;
+            if (!wire::decodeHeader(f.data.data(), f.data.size(), h, off)) continue;
+            if (h.type == wire::Type::Ack && h.port == kStreamPort) return true;
+        }
+        return false;
+    };
+    CHECK(rig.net.runUntil(offerAcked));
+    rig.net.run(1);  // a processes the acknowledgement: its deadline is now for the answer.
+    Deadline d(rig.net.now());
+    rig.st[a]->nextTick(d);
+    CHECK_EQ(d.delay(), 10000u);  // kDefaultStreamTimeoutMs (named by the fix): the default step deadline, not "now"
+    uint32_t due = rig.net.now() + d.delay();
+    // A second after the offer was acknowledged: still running...
+    rig.net.run(1000);
+    CHECK(!out.done);
+    CHECK_EQ(rig.st[a]->outgoing(), 1u);
+    // ...and it gives up exactly at the default deadline, not before.
+    rig.net.run(due - rig.net.now() - 1);
+    CHECK(!out.done);
+    Deadline early(rig.net.now());
+    rig.st[a]->nextTick(early);
+    CHECK_EQ(early.delay(), 1u);
+    rig.net.run(1);  // at the deadline, tick() gives up.
+    CHECK(out.done);
+    CHECK(out.status == Status::Timeout);
+    CHECK(r.data.empty());  // nothing was ever sent: it never got the accept
+    CHECK(!r.done);
+}
+
+// A nonzero timeoutMs is used as is in the same dropped-accept scenario: the
+// stream gives up at the chosen deadline, not the default one.
+TEST(stream_nonzero_timeout_is_used_as_is_when_the_answer_is_dropped) {
+    StreamRig rig;
+    size_t a = rig.add(), b = rig.add();
+    std::vector<uint8_t> data = pattern(100);
+    auto reader = [&](uint32_t offset, uint8_t* buf, size_t n) {
+        memcpy(buf, data.data() + offset, n);
+        return true;
+    };
+    Received& r = rig.receiver();
+    rig.st[b]->onIncoming(collectInto(r));
+    // b accepts, but its answer never reaches a (kAccept = 2, kReject = 3; the
+    // engine's Ack frames pass).
+    rig.net.dropIf = [&](const sim::Frame& f) {
+        if (f.from != b || f.dst != rig.net.mac(a)) return false;
+        wire::Header h;
+        size_t off;
+        if (!wire::decodeHeader(f.data.data(), f.data.size(), h, off)) return false;
+        return h.type == wire::Type::Single && h.port == kStreamPort && (f.data[off] == 2 || f.data[off] == 3);
+    };
+    Outcome& out = rig.outcome();
+    StreamOptions o;
+    o.timeoutMs = 500;  // a chosen deadline: it must not be replaced by the default
+    CHECK(rig.st[a]->send(rig.net.mac(b), static_cast<uint32_t>(data.size()), reader, out.handler(), o,
+                          rig.net.now()) == Status::Ok);
+    auto offerAcked = [&] {
+        for (const sim::Frame& f : rig.net.log) {
+            if (f.from != b) continue;
+            wire::Header h;
+            size_t off;
+            if (!wire::decodeHeader(f.data.data(), f.data.size(), h, off)) continue;
+            if (h.type == wire::Type::Ack && h.port == kStreamPort) return true;
+        }
+        return false;
+    };
+    CHECK(rig.net.runUntil(offerAcked));
+    rig.net.run(1);  // a processes the acknowledgement: its deadline is now for the answer.
+    Deadline d(rig.net.now());
+    rig.st[a]->nextTick(d);
+    CHECK_EQ(d.delay(), o.timeoutMs);  // the chosen timeout, not kDefaultStreamTimeoutMs
+    uint32_t due = rig.net.now() + d.delay();
+    rig.net.run(due - rig.net.now() - 1);
+    CHECK(!out.done);
+    rig.net.run(1);  // at the deadline, tick() gives up.
+    CHECK(out.done);
+    CHECK(out.status == Status::Timeout);
+}
+
 // A receiver that is offline from the start never answers the offer: at twice
 // the timeout the sender's own tick gives up on the stream, before the engine
 // could report the lost offer and finish it itself. The test ends with the
