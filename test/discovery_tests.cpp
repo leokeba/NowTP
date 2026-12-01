@@ -131,6 +131,34 @@ TEST(peer_table_clear_forgets_the_radio) {
     CHECK(t.use(m[0], 3, added) == Status::Ok && added);  // tracked again from scratch
 }
 
+// A peer the application registered itself is known to the radio but not
+// tracked: use() leaves it alone, so it is never evicted for a newcomer.
+TEST(peer_table_use_leaves_a_peer_registered_outside_it) {
+    sim::SimPeerDriver d;
+    d.capacity = 5;
+    PeerTable t(d);
+    Mac m{{0x02, 0, 0, 0, 2, 6}};
+    CHECK(d.add(m) == PeerTable::Driver::Result::Ok);
+    bool added = false;
+    CHECK(t.use(m, 1, added) == Status::Ok && !added);
+    CHECK_EQ(t.automatic(), 0u);  // untracked: no per-peer state, never evicted
+}
+
+// The radio lost a peer NowTP still tracks (a restart that did not clear the
+// table): use() registers it again before the frame goes.
+TEST(peer_table_use_readds_a_peer_the_driver_lost) {
+    sim::SimPeerDriver d;
+    d.capacity = 5;
+    PeerTable t(d);
+    Mac m{{0x02, 0, 0, 0, 2, 8}};
+    bool added = false;
+    CHECK(t.use(m, 1, added) == Status::Ok && added);
+    d.remove(m);  // the driver forgot it; the table still tracks it
+    added = false;
+    CHECK(t.use(m, 2, added) == Status::Ok && added);
+    CHECK(d.exists(m));
+}
+
 TEST(table_holds_up_to_its_limit) {
     Table<std::string> t(3);
     CHECK(t.empty());
