@@ -925,6 +925,58 @@ TEST(stream_ends_with_bytes_missing) {
     CHECK_EQ(rig.st[b]->incoming(), 0u);
 }
 
+// An end whose checksum does not match the chunks' is a failure on both
+// sides: the receiver answers "checksum" and neither side reports Ok. The
+// engine gives single-frame messages no integrity of their own, so an end
+// can arrive corrupted; one is injected with its checksum's top bit flipped.
+TEST(stream_end_with_a_mismatching_checksum_is_rejected) {
+    StreamRig rig;
+    size_t a = rig.add(), b = rig.add();
+    std::vector<uint8_t> data = pattern(4096, 13);
+    Received& r = rig.receiver();
+    rig.st[b]->onIncoming(collectInto(r));
+    uint32_t id = 0;
+    Outcome& out = rig.outcome();
+    StreamOptions o;
+    o.chunkSize = 1024;  // four chunks
+    CHECK(rig.st[a]->send(rig.net.mac(b), static_cast<uint32_t>(data.size()),
+                          [&](uint32_t offset, uint8_t* buf, size_t n) {
+                              memcpy(buf, data.data() + offset, n);
+                              return true;
+                          },
+                          out.handler(), o, rig.net.now(), &id) == Status::Ok);
+    // All the chunks are written now; the sender's own end cannot be in
+    // flight yet (its last answer is still on its way), so this corrupted
+    // one is answered first.
+    CHECK(rig.net.runUntil([&] { return r.data.size() == data.size(); }, 5000));
+    wire::Header h;
+    h.type = wire::Type::Single;
+    h.flags = wire::kFlagReliable;
+    h.port = kStreamPort;
+    h.messageId = 77;  // unused by a
+    std::vector<uint8_t> end(wire::kCommonHeaderSize + 9);
+    size_t off = wire::encodeHeader(h, end.data());
+    end[off] = 5;  // kEnd
+    wire::putU32(end.data() + off + 1, id);
+    wire::putU32(end.data() + off + 5, wire::crc32(data.data(), data.size()) ^ 0x80000000u);
+    rig.net.inject(b, rig.net.mac(a), end);
+    CHECK(rig.net.runUntil([&] { return out.done && r.done; }, 30000));
+    CHECK(out.status == Status::Rejected);
+    CHECK(r.status == Status::Rejected);
+    int checksums = 0;
+    for (const sim::Frame& f : rig.net.log) {
+        wire::Header hh;
+        size_t off2;
+        if (!wire::decodeHeader(f.data.data(), f.data.size(), hh, off2)) continue;
+        if (hh.port != kStreamPort || f.from != b) continue;
+        if (f.data[off2] == 6 && f.data[off2 + 5] == 1) checksums++;  // kResult, kResultChecksum
+    }
+    CHECK_EQ(checksums, 1);
+    rig.net.run(200);  // let the rest settle
+    CHECK_EQ(rig.st[a]->outgoing(), 0u);
+    CHECK_EQ(rig.st[b]->incoming(), 0u);
+}
+
 // A receiver whose heap can't hold a big window's reorder blocks refuses the
 // offer as busy, before it has told the sender anything else.
 TEST(stream_offer_refused_when_the_heap_cant_hold_its_blocks) {
