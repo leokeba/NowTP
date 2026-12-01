@@ -297,6 +297,18 @@ TEST(engine_reports_memory_held) {
     CHECK_EQ(net.engine(b).memory().rxBytes, 0u);
 }
 
+// The application asks how much fits in one frame to a destination: such a
+// message skips the fragment header and the extra acks of a fragmented one.
+TEST(engine_reports_the_single_frame_payload) {
+    sim::Network net;
+    size_t a = net.addNode(), b = net.addNode();
+    CHECK_EQ(net.engine(a).singleFramePayload(net.mac(b)), 245u);  // the 250-byte frame minus its header
+    net.node(a).link.sizeFor = [](const Mac&) { return 1470; };  // ESP-NOW v2's larger frames
+    CHECK_EQ(net.engine(a).singleFramePayload(net.mac(b)), 1465u);
+    net.node(a).link.sizeFor = [](const Mac&) { return 5; };  // no room but the header
+    CHECK_EQ(net.engine(a).singleFramePayload(net.mac(b)), 0u);
+}
+
 TEST(no_listener_drops_message) {
     sim::Network net;
     size_t a = net.addNode(), b = net.addNode();
