@@ -179,6 +179,33 @@ TEST(stream_refused_or_aborted_by_receiver) {
     CHECK(out3.status == Status::Rejected);
 }
 
+// The sender's reader fails mid-transfer (e.g. a flash read error): unlike a
+// failing sink, which the receiver reports as Rejected, the sender aborts and
+// both sides end Cancelled.
+TEST(stream_reader_failure_mid_transfer) {
+    StreamRig rig;
+    size_t a = rig.add(), b = rig.add();
+    std::vector<uint8_t> data = pattern(20000);
+    Received& r = rig.receiver();
+    rig.st[b]->onIncoming(collectInto(r));
+    Outcome& out = rig.outcome();
+    const uint32_t failAt = 2 * StreamOptions().chunkSize;  // after two whole chunks
+    auto reader = [&](uint32_t offset, uint8_t* buf, size_t n) {
+        if (offset >= failAt) return false;
+        memcpy(buf, data.data() + offset, n);
+        return true;
+    };
+    CHECK(rig.st[a]->send(rig.net.mac(b), static_cast<uint32_t>(data.size()), reader, out.handler(), StreamOptions(),
+                         rig.net.now()) == Status::Ok);
+    CHECK(rig.net.runUntil([&] { return out.done; }));
+    CHECK(out.status == Status::Cancelled);
+    CHECK(rig.net.runUntil([&] { return r.done; }));  // the abort reaches it after chunk 1
+    CHECK(r.status == Status::Cancelled);
+    CHECK(r.data.size() == failAt);  // the chunks read before the failure arrived in order
+    CHECK_EQ(rig.st[a]->outgoing(), 0u);
+    CHECK_EQ(rig.st[b]->incoming(), 0u);
+}
+
 TEST(stream_cancel_and_vanishing_peers) {
     StreamRig rig;
     size_t a = rig.add(), b = rig.add();
