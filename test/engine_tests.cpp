@@ -615,6 +615,21 @@ TEST(link_monitor_keeps_power_for_a_peer_briefly_away) {
     CHECK(quiet.events.empty());
 }
 
+// No lower power gets through (a dead transmitter, not a sagging supply):
+// the search tries the whole ladder and gives up, back at the original power.
+TEST(link_monitor_restores_power_when_no_lower_one_works) {
+    MonitorRig rig;
+    size_t weak = rig.a;
+    rig.net.linkModel = [weak](size_t from, size_t, PhyRate, float) { return from == weak ? 1.0 : 0.0; };
+    rig.aTalks = true;
+    CHECK(rig.net.runUntil([&] { return rig.count(LinkMonitor::Event::FallbackFailed) > 0; }, 30000));
+    CHECK_EQ(rig.count(LinkMonitor::Event::OneWay), 1u);
+    CHECK_EQ(rig.count(LinkMonitor::Event::FallbackStarted), 1u);
+    CHECK_EQ(rig.count(LinkMonitor::Event::PowerLowered), 0u);
+    CHECK_EQ(rig.net.node(rig.a).radio.power, 20.0f);  // the original, restored
+    CHECK(!rig.monitor->fallbackActive());
+}
+
 // A peer discovery finds is pinged until it acknowledges, up to three times:
 // with nothing else to send, that is what reveals a one-way link.
 TEST(link_monitor_checks_new_peers) {
