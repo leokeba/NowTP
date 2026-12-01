@@ -709,6 +709,81 @@ TEST(stream_held_buffer_full_aborts_the_stream) {
     CHECK_EQ(rig.st[b]->incoming(), 0u);
 }
 
+// Holding an early chunk copies its bytes while they wait for the missing
+// earlier ones; on a nearly full heap that copy can fail. The receiver must
+// refuse the chunk - no ack, nothing dropped or grown - and the sender's
+// retry must carry the transfer to completion.
+TEST(stream_recovers_when_a_held_copy_is_refused) {
+    size_t before = testing::heapUsed();
+    {
+        testing::HeapExempt test;  // the test's memory, not NowTP's
+        StreamRig rig;
+        size_t a = rig.add(), b = rig.add();
+        // Wide enough links that a chunk is one whole frame: on receipt it has
+        // no buffer of its own, so holding it must copy.
+        rig.net.node(a).link.mtu = 2048;
+        rig.net.node(b).link.mtu = 2048;
+        std::vector<uint8_t> data = pattern(3072, 29);
+        Received& r = rig.receiver();
+        rig.st[b]->onIncoming(collectInto(r));
+        bool droppedFirst = false;
+        rig.net.dropIf = [&](const sim::Frame& f) {
+            if (f.from != a || droppedFirst) return false;
+            wire::Header h;
+            size_t off;
+            if (!wire::decodeHeader(f.data.data(), f.data.size(), h, off)) return false;
+            if (h.port != kStreamPort || f.data[off] != 4) return false;  // kData
+            if (wire::getU32(f.data.data() + off + 5) != 0) return false;
+            droppedFirst = true;  // the first chunk is lost once: its retry gets through
+            return true;
+        };
+        Outcome& out = rig.outcome();
+        StreamOptions o;
+        o.chunkSize = 1024;
+        o.window = 2;  // the first chunk plus one held slot
+        // True once the second chunk is on the air (sent, not yet delivered).
+        auto secondOnAir = [&] {
+            for (const sim::Frame& f : rig.net.log) {
+                if (f.from != a) continue;
+                wire::Header h;
+                size_t off;
+                if (!wire::decodeHeader(f.data.data(), f.data.size(), h, off)) continue;
+                if (h.port == kStreamPort && f.data[off] == 4 &&  // kData
+                    wire::getU32(f.data.data() + off + 5) == o.chunkSize)
+                    return true;
+            }
+            return false;
+        };
+        CHECK(rig.st[a]->send(rig.net.mac(b), static_cast<uint32_t>(data.size()),
+                              [&](uint32_t offset, uint8_t* buf, size_t n) {
+                                  memcpy(buf, data.data() + offset, n);
+                                  return true;
+                              },
+                              out.handler(), o, rig.net.now()) == Status::Ok);
+        // The first chunk is lost after its MAC ack, so the second arrives early
+        // while the first is retried.
+        CHECK(rig.net.runUntil(secondOnAir, 5000));
+
+        size_t refusals = testing::heapRefusals();
+        {
+            testing::HeapLimit limit(512);  // room for small frames, not a 1 KB copy
+            rig.net.run(2);  // the second is delivered; its held copy is refused
+        }
+        CHECK_EQ(testing::heapRefusals() - refusals, 1u);  // the copy, and nothing else
+        CHECK(!out.done);  // mid-transfer: the first chunk is still missing
+        CHECK(r.data.empty());
+
+        CHECK(rig.net.runUntil([&] { return out.done && r.done; }, 30000));
+        CHECK(out.status == Status::Ok);
+        CHECK(r.status == Status::Ok);
+        CHECK(r.data == data);
+        rig.net.run(200);  // let the rest settle
+        CHECK_EQ(rig.st[a]->outgoing(), 0u);
+        CHECK_EQ(rig.st[b]->incoming(), 0u);
+    }
+    CHECK_EQ(testing::heapUsed(), before);
+}
+
 // An end with bytes still missing is a failure, not an Ok: the receiver says
 // "incomplete" and the sender reports Rejected. Here the last chunk was lost
 // after its MAC ack, so the sender believed it delivered; confirming that one
