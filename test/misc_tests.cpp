@@ -601,6 +601,114 @@ TEST(stream_chunk_refused_while_the_sink_is_writing) {
     CHECK_EQ(rig.st[b]->incoming(), 0u);
 }
 
+// A well-behaved sender never reads ahead of its window, so the receiver's
+// reorder buffer (window - 1 slots) can fill only with in-window early chunks;
+// a chunk that arrives when it is already full comes from a sender outrunning
+// its window. The receiver must not grow the buffer: it aborts the stream,
+// which ends Rejected on both sides.
+TEST(stream_held_buffer_full_aborts_the_stream) {
+    StreamRig rig;
+    size_t a = rig.add(), b = rig.add();
+    // Wide enough links that a chunk is one whole frame.
+    rig.net.node(a).link.mtu = 2048;
+    rig.net.node(b).link.mtu = 2048;
+    std::vector<uint8_t> data = pattern(4096, 17);
+    Received& r = rig.receiver();
+    rig.st[b]->onIncoming(collectInto(r));
+    bool droppedFirst = false;
+    rig.net.dropIf = [&](const sim::Frame& f) {
+        if (f.from != a || droppedFirst) return false;
+        wire::Header h;
+        size_t off;
+        if (!wire::decodeHeader(f.data.data(), f.data.size(), h, off)) return false;
+        if (h.port != kStreamPort || f.data[off] != 4) return false;  // kData
+        if (wire::getU32(f.data.data() + off + 5) != 0) return false;
+        droppedFirst = true;  // the first chunk is lost once: its retry gets through
+        return true;
+    };
+    // True once b acknowledged the chunk at `offset`: a held chunk is delivered,
+    // so it is acknowledged.
+    auto chunkAcked = [&](uint32_t offset) {
+        uint16_t mid = 0;
+        bool found = false;
+        for (const sim::Frame& f : rig.net.log) {
+            if (f.from != a) continue;
+            wire::Header h;
+            size_t off;
+            if (!wire::decodeHeader(f.data.data(), f.data.size(), h, off)) continue;
+            if (h.port != kStreamPort || f.data[off] != 4) continue;  // kData
+            if (wire::getU32(f.data.data() + off + 5) != offset) continue;
+            mid = h.messageId;
+            found = true;
+            break;
+        }
+        if (!found) return false;
+        for (const sim::Frame& f : rig.net.log) {
+            if (f.from != b) continue;
+            wire::Header h;
+            size_t off;
+            if (!wire::decodeHeader(f.data.data(), f.data.size(), h, off)) continue;
+            if (h.type == wire::Type::Ack && h.port == kStreamPort && h.messageId == mid) return true;
+        }
+        return false;
+    };
+    Outcome& out = rig.outcome();
+    StreamOptions o;
+    o.chunkSize = 1024;
+    o.window = 3;  // room for two held chunks
+    CHECK(rig.st[a]->send(rig.net.mac(b), static_cast<uint32_t>(data.size()),
+                          [&](uint32_t offset, uint8_t* buf, size_t n) {
+                              memcpy(buf, data.data() + offset, n);
+                              return true;
+                          },
+                          out.handler(), o, rig.net.now()) == Status::Ok);
+    // The first chunk is lost after its MAC ack, so the next two arrive early
+    // and fill the reorder buffer (window - 1 = 2 slots) while it is retried.
+    CHECK(rig.net.runUntil([&] { return chunkAcked(2 * o.chunkSize); }, 5000));
+
+    // Now outrun the window: hand-inject a third early chunk from a's MAC, as
+    // a buggy sender would. It must abort the stream, not overflow held[].
+    const sim::Frame* second = nullptr;
+    for (const sim::Frame& f : rig.net.log) {
+        if (f.from != a) continue;
+        wire::Header h;
+        size_t off;
+        if (!wire::decodeHeader(f.data.data(), f.data.size(), h, off)) continue;
+        if (h.port != kStreamPort || f.data[off] != 4) continue;  // kData
+        if (wire::getU32(f.data.data() + off + 5) == o.chunkSize) {
+            second = &f;
+            break;
+        }
+    }
+    CHECK(second);
+    wire::Header h;
+    size_t off;
+    CHECK(wire::decodeHeader(second->data.data(), second->data.size(), h, off));
+    h.messageId = 77;  // unused by a: a same-id copy would be a duplicate
+    std::vector<uint8_t> f(second->data.size());
+    size_t noff = wire::encodeHeader(h, f.data());
+    memcpy(f.data() + noff, second->data.data() + off, second->data.size() - off);
+    wire::putU32(f.data() + noff + 5, 3 * o.chunkSize);  // one chunk past the window
+    rig.net.inject(b, rig.net.mac(a), f);
+
+    CHECK(rig.net.runUntil([&] { return out.done && r.done; }, 5000));
+    CHECK(out.status == Status::Rejected);
+    CHECK(r.status == Status::Rejected);
+    CHECK(r.data.empty());
+    int aborts = 0;
+    for (const sim::Frame& f : rig.net.log) {
+        if (f.from != b) continue;
+        wire::Header h2;
+        size_t off2;
+        if (!wire::decodeHeader(f.data.data(), f.data.size(), h2, off2)) continue;
+        if (h2.port == kStreamPort && f.data[off2] == 7) aborts++;  // kAbort
+    }
+    CHECK(aborts >= 1);  // the retry of the lost first chunk finds no stream: another one
+    rig.net.run(200);  // let the rest settle
+    CHECK_EQ(rig.st[a]->outgoing(), 0u);
+    CHECK_EQ(rig.st[b]->incoming(), 0u);
+}
+
 // An end with bytes still missing is a failure, not an Ok: the receiver says
 // "incomplete" and the sender reports Rejected. Here the last chunk was lost
 // after its MAC ack, so the sender believed it delivered; confirming that one
