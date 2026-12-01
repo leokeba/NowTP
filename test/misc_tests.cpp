@@ -601,6 +601,87 @@ TEST(stream_chunk_refused_while_the_sink_is_writing) {
     CHECK_EQ(rig.st[b]->incoming(), 0u);
 }
 
+// The end twin of the case above: an End that reaches the receiver while
+// another task is still in its sink's write of the last chunk is refused
+// (Busy), so a sender holding such an end sends it again. A well-behaved
+// sender never has its own end in flight then (it sends one only after the
+// last chunk's answer), so a copy is injected, as in that case.
+TEST(stream_end_refused_while_the_sink_is_writing) {
+    StreamRig rig;
+    size_t a = rig.add(), b = rig.add();
+    // Wide enough links that a chunk is one whole frame.
+    rig.net.node(a).link.mtu = 2048;
+    rig.net.node(b).link.mtu = 2048;
+    std::vector<uint8_t> data = pattern(16384, 11);
+    TestGate gate;
+    rig.net.engine(b).setCallbackGate(&gate);
+    Received& r = rig.receiver();
+    StreamAcceptor accept = collectInto(r);
+    uint32_t id = 0;
+    bool foundEnd = false;
+    rig.st[b]->onIncoming([&](const StreamInfo& info, StreamSink& sink) {
+        bool ok = accept(info, sink);
+        std::function<bool(uint32_t, const uint8_t*, size_t)> write = sink.write;
+        sink.write = [&, write](uint32_t offset, const uint8_t* d, size_t n) {
+            testing::HeapExempt app;
+            if (offset + static_cast<uint32_t>(n) == data.size() && !gate.meanwhile) {
+                gate.meanwhile = [&] {
+                    // The last chunk is still being written: deliver an end for
+                    // the stream now, under a fresh message id (a same-id copy
+                    // would be a duplicate), while this write still runs. Its
+                    // checksum is the true one; it is refused before it is
+                    // ever checked.
+                    wire::Header h;
+                    h.type = wire::Type::Single;
+                    h.flags = wire::kFlagReliable;
+                    h.port = kStreamPort;
+                    h.messageId = 77;  // unused by a
+                    std::vector<uint8_t> f(wire::kCommonHeaderSize + 9);
+                    size_t off = wire::encodeHeader(h, f.data());
+                    f[off] = 5;  // kEnd
+                    wire::putU32(f.data() + off + 1, id);
+                    wire::putU32(f.data() + off + 5, wire::crc32(data.data(), data.size()));
+                    rig.net.inject(b, rig.net.mac(a), f);
+                    foundEnd = true;
+                };
+            }
+            return write(offset, d, n);
+        };
+        return ok;
+    });
+    Outcome& out = rig.outcome();
+    StreamOptions o;
+    o.chunkSize = 1024;  // with the wide links above, one chunk is one frame
+    CHECK(rig.st[a]->send(rig.net.mac(b), static_cast<uint32_t>(data.size()),
+                          [&](uint32_t offset, uint8_t* buf, size_t n) {
+                              memcpy(buf, data.data() + offset, n);
+                              return true;
+                          },
+                          out.handler(), o, rig.net.now(), &id) == Status::Ok);
+    CHECK(rig.net.runUntil([&] { return out.done && r.done; }, 30000));
+    CHECK(foundEnd);
+    CHECK(out.status == Status::Ok);
+    CHECK(r.status == Status::Ok);
+    CHECK(r.data == data);
+    int busy = 0, results = 0;
+    for (const sim::Frame& f : rig.net.log) {
+        wire::Header hh;
+        size_t off2;
+        if (!wire::decodeHeader(f.data.data(), f.data.size(), hh, off2)) continue;
+        if (hh.port != kStreamPort) continue;
+        if (f.from == b && hh.type == wire::Type::Ack &&
+            f.data[off2] == static_cast<uint8_t>(wire::AckStatus::Busy)) {
+            busy++;  // the refusal's answer on the wire
+        }
+        if (f.from == b && f.data[off2] == 6 && f.data[off2 + 5] == 0) results++;  // kResult, kResultOk
+    }
+    CHECK(busy >= 1);
+    CHECK_EQ(results, 1);
+    CHECK(rig.net.engine(b).stats().messagesRefused >= 1);
+    CHECK_EQ(rig.st[a]->outgoing(), 0u);
+    CHECK_EQ(rig.st[b]->incoming(), 0u);
+}
+
 // A well-behaved sender never reads ahead of its window, so the receiver's
 // reorder buffer (window - 1 slots) can fill only with in-window early chunks;
 // a chunk that arrives when it is already full comes from a sender outrunning
