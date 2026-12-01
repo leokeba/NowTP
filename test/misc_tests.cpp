@@ -252,6 +252,53 @@ TEST(stream_validates_options) {
     CHECK(rig.st[a]->send(rig.net.mac(b), 10, reader, nullptr, header, 0) == Status::InvalidArgument);
 }
 
+// The engine's queue is already full for the destination (an absent peer's
+// messages still pending): the offer cannot even be queued. send() reports
+// the engine's status through its return value and leaves no stream behind;
+// once the queue drains, the service sends as usual.
+TEST(stream_send_refused_when_the_offer_cannot_be_queued) {
+    StreamRig rig;
+    Config cfg;  // a small device: two queued messages per destination
+    cfg.maxTxMessagesPerPeer = 2;
+    size_t a = rig.add(cfg), b = rig.add();
+    rig.net.node(b).online = false;  // the pending messages below stay in a's queue
+    Received& r = rig.receiver();
+    rig.st[b]->onIncoming(collectInto(r));
+
+    std::vector<uint8_t> filler(64, 9);
+    Outcome f1, f2;
+    CHECK(rig.net.engine(a).send(rig.net.mac(b), 1, filler.data(), filler.size(), reliable(), f1.handler(),
+                                 rig.net.now()) == Status::Ok);
+    CHECK(rig.net.engine(a).send(rig.net.mac(b), 1, filler.data(), filler.size(), reliable(), f2.handler(),
+                                 rig.net.now()) == Status::Ok);
+
+    std::vector<uint8_t> data(100, 5);
+    auto reader = [&](uint32_t offset, uint8_t* buf, size_t n) {
+        memcpy(buf, data.data() + offset, n);
+        return true;
+    };
+    Outcome& out = rig.outcome();
+    CHECK(rig.st[a]->send(rig.net.mac(b), static_cast<uint32_t>(data.size()), reader, out.handler(), StreamOptions(),
+                          rig.net.now()) == Status::QueueFull);
+    CHECK_EQ(rig.st[a]->outgoing(), 0u);  // the Out was removed again
+    CHECK_EQ(rig.st[b]->incoming(), 0u);
+    CHECK(!r.done);
+    CHECK(r.data.empty());
+
+    // The absent peer's messages give up, then the service sends as usual.
+    CHECK(rig.net.runUntil([&] { return f1.done && f2.done; }));
+    CHECK(f1.status != Status::Ok);
+    CHECK(f2.status != Status::Ok);
+    rig.net.node(b).online = true;
+    Outcome& out2 = rig.outcome();
+    CHECK(rig.st[a]->send(rig.net.mac(b), static_cast<uint32_t>(data.size()), reader, out2.handler(), StreamOptions(),
+                          rig.net.now()) == Status::Ok);
+    CHECK(rig.net.runUntil([&] { return out2.done && r.done; }));
+    CHECK(out2.status == Status::Ok);
+    CHECK(r.status == Status::Ok);
+    CHECK_EQ(r.data.size(), 100u);
+}
+
 // An offer whose chunk is near 2^32 is refused as too large on every
 // architecture: `chunk + kDataHeader` in a 32-bit size_t (the ESP32) wrapped to
 // a small sum and accepted it.
