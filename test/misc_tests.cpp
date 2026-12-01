@@ -299,6 +299,47 @@ TEST(stream_send_refused_when_the_offer_cannot_be_queued) {
     CHECK_EQ(r.data.size(), 100u);
 }
 
+// The engine refuses the end after every chunk was acknowledged (here: no
+// heap left for it). Unlike a QueueFull, which tick() retries by time, any
+// other refusal ends the stream at once with the engine's status; the
+// receiver, holding all the bytes but never told, gives up on its idle timeout.
+TEST(stream_end_refused_by_a_short_heap) {
+    size_t before = testing::heapUsed();
+    {
+        testing::HeapExempt test;  // the test's memory, not NowTP's
+        std::vector<uint8_t> data = pattern(10000, 19);
+        StreamRig rig;
+        size_t a = rig.add(), b = rig.add();
+        Received& r = rig.receiver();
+        rig.st[b]->onIncoming(collectInto(r));
+        Outcome& out = rig.outcome();
+        bool squeezed = false;
+        StreamOptions o;
+        o.progress = [&](uint32_t done, uint32_t total) {
+            if (!squeezed && done == total) {
+                squeezed = true;
+                testing::setHeapLimit(testing::heapUsed() + 16);  // not even the end's buffer fits
+            }
+        };
+        CHECK(rig.st[a]->send(rig.net.mac(b), static_cast<uint32_t>(data.size()),
+                              [&](uint32_t offset, uint8_t* buf, size_t n) {
+                                  memcpy(buf, data.data() + offset, n);
+                                  return true;
+                              },
+                              out.handler(), o, rig.net.now()) == Status::Ok);
+        CHECK(rig.net.runUntil([&] { return out.done; }));
+        testing::setHeapLimit(0);  // before the checks below may allocate on failure
+        CHECK(out.status == Status::NoMemory);
+        CHECK(r.data.size() == data.size());  // every chunk was acknowledged
+        CHECK(!r.done);
+        CHECK(rig.net.runUntil([&] { return r.done; }, 40000));  // its idle timeout, no end coming
+        CHECK(r.status == Status::Timeout);
+        CHECK_EQ(rig.st[a]->outgoing(), 0u);
+        CHECK_EQ(rig.st[b]->incoming(), 0u);
+    }
+    CHECK_EQ(testing::heapUsed(), before);
+}
+
 // An offer whose chunk is near 2^32 is refused as too large on every
 // architecture: `chunk + kDataHeader` in a 32-bit size_t (the ESP32) wrapped to
 // a small sum and accepted it.
