@@ -597,6 +597,34 @@ TEST(channel_suspend_aborts_the_sweep_and_returns_home) {
     CHECK(rig.fol[node]->lastSweep().complete);
 }
 
+// A sweep asked for while a first-found search is running restarts it from
+// where it began, as a full sweep: it settles on the busiest channel, not on
+// the first one that answers.
+TEST(channel_sweep_restarts_a_first_found_search_from_where_it_began) {
+    FollowRig rig;
+    size_t two = rig.add(2, false);
+    size_t sevenA = rig.add(7, false), sevenB = rig.add(7, false), sevenC = rig.add(7, false);
+    size_t node = rig.add(5, false);
+    rig.start();
+    rig.net.run(1000);
+    // A first-found search: left alone it would stop on the first channel that answers (2).
+    CHECK(rig.fol[node]->search(rig.net.now()) == Status::Ok);
+    CHECK(rig.fol[node]->searching() && !rig.fol[node]->sweeping());
+    rig.net.run(50);  // still on its first step (dwellMs is 250)
+    CHECK_EQ(rig.chan(node), 1);
+    // The application asks for a sweep mid-search: it restarts from the origin.
+    CHECK(rig.fol[node]->sweep(rig.net.now()) == Status::Ok);
+    CHECK(rig.fol[node]->sweeping());
+    CHECK_EQ(rig.fol[node]->lastSweep().sequence, 1u);
+    CHECK(rig.net.runUntil([&] { return !rig.fol[node]->searching(); }, 10000));
+    CHECK_EQ(rig.chan(node), 7);  // the busiest channel, not the first to answer
+    const ChannelSweep& s = rig.fol[node]->lastSweep();
+    CHECK(s.complete && !s.running);
+    CHECK_EQ(s.channel, 7);
+    CHECK_EQ(s.count(7), 3u);
+    CHECK_EQ(s.count(2), 1u);
+}
+
 // Pinned in the middle of a sweep, the follower aborts it and goes to the
 // pinned channel; the report is interrupted, and pin(0) unpins again.
 TEST(channel_pin_aborts_the_sweep_and_goes_to_the_pinned_channel) {
