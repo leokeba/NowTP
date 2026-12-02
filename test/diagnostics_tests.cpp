@@ -427,6 +427,39 @@ TEST(deep_discovery_reports_a_node_that_never_acknowledges_us) {
     CHECK(rig.net.node(a).radio.power == 20.0f);
 }
 
+// A node that speaks an older NowTP: its discovery hello does not decode as
+// our version, but the scan still recognises it as NowTP traffic (the header
+// parses once the version bits are patched) and reports its protocol version
+// instead of treating it as foreign.
+TEST(deep_discovery_reports_an_older_protocol_version) {
+    DiagRig rig;
+    size_t a = rig.add("scanner");
+    Mac oldMac = {{0x02, 0xEE, 0, 0, 0, 9}};
+    // A pre-0.5 discovery hello: version 0 in the top two bits (our decoders
+    // reject it), our network id, the discovery port, a message id.
+    std::vector<uint8_t> hello = {0x00, 0 /*network id*/, kDiscoveryPort, 0x2A, 0xB5};
+    uint32_t t0 = rig.net.now();
+    rig.net.tickers.push_back([&rig, a, oldMac, hello, t0](uint32_t now) {
+        if (now - t0 == 300) rig.net.inject(a, oldMac, hello);  // during the home dwell
+    });
+
+    DeepDiscoveryOptions opt;
+    opt.channels = {1};
+    opt.checkLongRange = false;
+    DeepDiscoveryReport report;
+    CHECK(rig.diag[a]->deepDiscover(opt, report) == Status::Ok);
+
+    const DiscoveredNode* n = nullptr;
+    for (const DiscoveredNode& x : report.nodes) {
+        if (x.mac == oldMac) n = &x;
+    }
+    CHECK(n && !n->compatible && n->protocolVersion == 0);
+    CHECK_EQ(report.issues.size(), static_cast<size_t>(1));
+    const Issue& i = report.issues.front();
+    CHECK(i.kind == IssueKind::OtherProtocolVersion && !i.local && i.peer == oldMac);
+    CHECK(i.detail.find("version 0") != std::string::npos);
+}
+
 // A deep discovery scan records where each node lives: a peer that states
 // its channel in its announcement is placed on the stated channel, and a
 // peer heard on two channels (a strong signal leaking into an adjacent one)
