@@ -793,6 +793,34 @@ TEST(channel_busiest_tie_prefers_the_preferred_channel) {
     CHECK_EQ(s.count(5), 1u);
 }
 
+// A tie between two channels with no preference and neither the origin goes
+// to the lower one.
+TEST(channel_busiest_tie_prefers_the_lowest_channel) {
+    FollowRig rig;
+    ChannelConfig cc;
+    cc.pick = ChannelPick::Busiest;
+    rig.add(4, false);
+    rig.add(9, false);
+    size_t node = rig.add(7, false, cc);
+    rig.start();
+    rig.net.run(1000);
+    CHECK(rig.fol[node]->sweep(rig.net.now()) == Status::Ok);
+    CHECK(rig.net.runUntil([&] { return !rig.fol[node]->searching(); }, 10000));
+    // 4 and 9 tie on one node each, neither is the origin (7), and there is no
+    // preferred channel: the lower channel wins.
+    CHECK_EQ(rig.chan(node), 4);
+    CHECK_EQ(rig.moves[node], 1);
+    const ChannelSweep& s = rig.fol[node]->lastSweep();
+    CHECK(s.complete && !s.running);
+    CHECK_EQ(s.channel, 4);
+    CHECK_EQ(s.count(4), 1u);
+    CHECK_EQ(s.count(9), 1u);
+    // It settles there: no anchor anywhere, but it does not sweep again.
+    rig.net.run(40000);
+    CHECK_EQ(rig.chan(node), 4);
+    CHECK_EQ(rig.fol[node]->lastSweep().sequence, 1u);
+}
+
 // A sweep that hears nothing on any channel comes back to where it started,
 // and looks again after the retry.
 TEST(channel_sweep_comes_home_when_nothing_answers) {
