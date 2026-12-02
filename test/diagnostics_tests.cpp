@@ -562,6 +562,78 @@ TEST(diag_burst_setup_deadline_is_now) {
     CHECK(!d3.set());
 }
 
+// A burst whose first frame the send queue refused: nextTick() must name the
+// retry (5 ms later), never "now", or a poller spinning on a full queue would
+// wake every millisecond. b's queue is full at request time, so even the
+// burst's acknowledgement is refused; once the queue drains, the retries put
+// the frames out and the burst completes.
+TEST(diag_burst_refused_frame_deadline_is_retry) {
+    DiagRig rig;
+    size_t a = rig.add();
+    size_t b = rig.add();
+    size_t c = rig.add();
+    // b's driver holds every frame for 100 ms: the queue below stays full
+    // well past the request, and drains long before the safety net.
+    rig.net.node(b).txQueueMs = 100;
+
+    // Fill b's send queue: eight messages (its max), four per destination
+    // (the per-peer max is four).
+    std::vector<Outcome> fillers(8);
+    std::vector<uint8_t> filler(64, 9);
+    for (int i = 0; i < 8; ++i) {
+        const Mac& dst = i < 4 ? rig.net.mac(a) : rig.net.mac(c);
+        CHECK(rig.net.engine(b).send(dst, 1, filler.data(), filler.size(), reliable(), fillers[i].handler(),
+                                     rig.net.now()) == Status::Ok);
+    }
+
+    // A burst request from a: one step at 54 Mbps and 10 dBm, four frames.
+    std::vector<uint8_t> payload = {
+        4,                            // kBurstRequest (private enum)
+        7, 0,                         // session
+        0,                            // attempt
+        4,                            // perStep
+        1,                            // nSteps
+        static_cast<uint8_t>(PhyRate::G54M), 40,  // rate, power in quarter dBm (10 dBm)
+    };
+    wire::Header h;
+    h.port = kDiagnosticsPort;
+    std::vector<uint8_t> f(wire::kCommonHeaderSize);
+    wire::encodeHeader(h, f.data());
+    f.insert(f.end(), payload.begin(), payload.end());
+    rig.net.inject(b, rig.net.mac(a), f);
+
+    // The setup tick applied the step; its first frame came back QueueFull.
+    rig.net.run(10);
+    CHECK(rig.net.node(b).radio.bcast == PhyRate::G54M);
+    Deadline d(rig.net.now());
+    rig.diag[b]->nextTick(d);
+    CHECK(d.set());
+    CHECK_EQ(d.delay(), 5u);  // the retry, not "now" and not the safety net
+
+    // The queue drains; the retries then put the frames out and the burst
+    // completes: radio restored, kBurstDone out (type 10), nothing due.
+    CHECK(rig.net.runUntil([&] {
+        for (const sim::Frame& fr : rig.net.log) {
+            if (fr.from == b && fr.data.size() > wire::kCommonHeaderSize + 3 &&
+                fr.data[wire::kCommonHeaderSize] == 10 /* kBurstDone */) return true;
+        }
+        return false;
+    }, 25000));
+    CHECK(rig.net.node(b).radio.bcast == PhyRate::Default);
+    CHECK(rig.net.node(b).radio.power == 20.0f);
+    // The acknowledgement was refused with the queue full, and it is never
+    // re-sent: no kBurstAck (type 5) from b at all.
+    bool ackSeen = false;
+    for (const sim::Frame& fr : rig.net.log) {
+        if (fr.from == b && fr.data.size() > wire::kCommonHeaderSize + 3 &&
+            fr.data[wire::kCommonHeaderSize] == 5 /* kBurstAck */) ackSeen = true;
+    }
+    CHECK(!ackSeen);
+    Deadline d3(rig.net.now());
+    rig.diag[b]->nextTick(d3);
+    CHECK(!d3.set());
+}
+
 // A peer running its own procedure answers burst and apply requests with
 // "busy", so the requester sees the busy flag and yields: while b measures a
 // (forward only, which needs no answer from a's procedures) for as long as a
