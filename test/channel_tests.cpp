@@ -337,6 +337,28 @@ TEST(channel_sweep_fails_where_an_access_point_fixes_the_channel) {
     CHECK_EQ(rig.fol[node]->lastSweep().sequence, 0u);
 }
 
+// An access point takes over the channel in the middle of a search: the next
+// step is refused, and the search ends quietly where it was.
+TEST(channel_search_ends_when_an_access_point_takes_over_mid_search) {
+    FollowRig rig;
+    ChannelConfig cc;
+    cc.findAnchor = true;  // it would look again if it could move
+    size_t node = rig.add(5, false, cc);
+    rig.start();
+    rig.net.run(1000);
+    CHECK(rig.fol[node]->search(rig.net.now()) == Status::Ok);
+    CHECK(rig.fol[node]->searching());
+    CHECK_EQ(rig.chan(node), 1);  // the first step of the plan
+    // The access point takes over the channel mid-search.
+    rig.net.node(node).radio.channelLocked = true;
+    CHECK(rig.net.runUntil([&] { return !rig.fol[node]->searching(); }, 10000));
+    CHECK_EQ(rig.chan(node), 1);  // still where it was when the access point took over
+    // Locked, it cannot search again: it stays.
+    rig.net.run(3000);
+    CHECK(!rig.fol[node]->searching());
+    CHECK_EQ(rig.chan(node), 1);
+}
+
 // Anchors of other installations on neighbouring channels, heard faintly,
 // must not toss a node around (seen on a remote in a house with anchors on
 // 8, 9, 10 and 11): only a sweep decides where a Busiest node goes.
