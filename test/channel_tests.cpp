@@ -359,6 +359,27 @@ TEST(channel_search_ends_when_an_access_point_takes_over_mid_search) {
     CHECK_EQ(rig.chan(node), 1);
 }
 
+// A channel not allowed in this country is refused by the radio mid-search:
+// the search skips it and goes on, instead of ending.
+TEST(channel_search_skips_a_channel_not_allowed_in_this_country) {
+    FollowRig rig;
+    ChannelConfig cc;
+    cc.dwellMs = 100;
+    size_t node = rig.add(5, false, cc);
+    size_t anchor = rig.add(3, true);
+    rig.net.node(node).radio.disallowedChannels.push_back(2);  // not allowed in this country
+    rig.start();
+    rig.net.run(1000);
+    uint32_t t0 = rig.net.now();
+    CHECK(rig.fol[node]->search(t0) == Status::Ok);
+    CHECK(rig.net.runUntil(
+        [&] { return rig.chan(node) == 3 && !rig.fol[node]->searching(); }, 10000));
+    // Channel 2 was skipped, not dwelt on: one dwell before it found the anchor.
+    CHECK(rig.net.now() - t0 < 160);
+    rig.net.run(1000);
+    CHECK_EQ(rig.chan(node), 3);  // settled with the anchor
+}
+
 // Anchors of other installations on neighbouring channels, heard faintly,
 // must not toss a node around (seen on a remote in a house with anchors on
 // 8, 9, 10 and 11): only a sweep decides where a Busiest node goes.
