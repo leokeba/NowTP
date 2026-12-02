@@ -104,6 +104,28 @@ TEST(channel_moves_to_the_channel_an_anchor_states) {
     CHECK_EQ(rig.chan(node), 6);
 }
 
+// A peer states a channel the radio refuses (not allowed in this country):
+// the move fails, and the follower stays where it is without getting stuck.
+TEST(channel_move_refused_by_the_radio_keeps_the_follower_working) {
+    FollowRig rig;
+    size_t node = rig.add(5, false);
+    size_t anchor = rig.add(13, true);
+    size_t six = rig.add(6, true);
+    rig.net.node(node).radio.disallowedChannels.push_back(13);  // not allowed in this country
+    rig.start();
+    rig.net.run(1000);
+    // The anchor's announcement leaks in from another channel (the simulation
+    // only connects equal channels), stating the one it is on.
+    rig.leak(anchor, node);
+    rig.net.run(10);
+    CHECK_EQ(rig.chan(node), 5);  // the radio refused: still here
+    CHECK(!rig.fol[node]->searching());
+    // The follower is not wedged: an anchor on an allowed channel is followed.
+    rig.leak(six, node);
+    rig.net.run(10);
+    CHECK_EQ(rig.chan(node), 6);
+}
+
 TEST(channel_no_search_without_anchors) {
     FollowRig rig;
     size_t a = rig.add(3, false), b = rig.add(3, false);

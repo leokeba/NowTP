@@ -50,6 +50,9 @@ public:
     uint8_t chan = 1;
     bool lr = false;
     bool channelLocked = false;  // like a station connected to an AP
+    /// Channels not allowed in this radio's country (regulatory domain); as
+    /// esp_wifi_set_channel refuses them, setChannel() does.
+    std::vector<uint8_t> disallowedChannels;
     nowtp::PhyRate bcast = nowtp::PhyRate::Default;
     nowtp::PhyRate unicastDefault = nowtp::PhyRate::Default;
     std::vector<std::pair<Mac, nowtp::PhyRate>> peers;
@@ -89,6 +92,9 @@ public:
     Status setChannel(uint8_t c) override {
         if (channelLocked) return Status::InvalidState;
         if (c < 1 || c > 14) return Status::InvalidArgument;
+        for (size_t i = 0; i < disallowedChannels.size(); ++i) {
+            if (disallowedChannels[i] == c) return Status::LinkError;  // as the transport maps driver refusals
+        }
         chan = c;
         return Status::Ok;
     }
