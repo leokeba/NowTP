@@ -388,6 +388,45 @@ TEST(deep_discovery_channel_locked) {
     CHECK(report.nodes.empty());
 }
 
+// A compatible node that never acknowledges our unicast frames, at any power:
+// its radio does not hear us (a broken transmitter or receiver), while its
+// announcements reach us. Deep discovery re-checks after a pause in case the
+// node is away scanning or rebooting, then reports DoesNotHearUs.
+TEST(deep_discovery_reports_a_node_that_never_acknowledges_us) {
+    DiagRig rig;
+    size_t a = rig.add("scanner");
+    size_t deaf = rig.add("deaf");
+    // Our frames never get a MAC acknowledgement from "deaf", whatever our
+    // power: the radio reports them as failed. Its broadcasts reach us fine.
+    rig.net.linkModel = [a, deaf](size_t from, size_t to, PhyRate, float) {
+        return from == a && to == deaf ? 1.0 : 0.0;
+    };
+    rig.startDiscovery();
+
+    DeepDiscoveryOptions opt;
+    opt.channels = {1};  // home only: one dwell covers an announce interval
+    opt.checkLongRange = false;
+    DeepDiscoveryReport report;
+    CHECK(rig.diag[a]->deepDiscover(opt, report) == Status::Ok);
+
+    const DiscoveredNode* n = nullptr;
+    for (const DiscoveredNode& x : report.nodes) {
+        if (x.mac == rig.net.mac(deaf)) n = &x;
+    }
+    CHECK(n && n->compatible && !n->hearsUs);
+    bool reported = false;
+    for (const Issue& i : report.issues) {
+        if (i.kind != IssueKind::DoesNotHearUs) continue;
+        CHECK(i.local && i.peer == rig.net.mac(deaf));
+        CHECK(i.detail.find("never acknowledges") != std::string::npos);
+        reported = true;
+    }
+    CHECK(reported);
+    // The power ladder is restored and the scan left us on the home channel.
+    CHECK_EQ(rig.net.node(a).radio.chan, 1);
+    CHECK(rig.net.node(a).radio.power == 20.0f);
+}
+
 // A deep discovery scan records where each node lives: a peer that states
 // its channel in its announcement is placed on the stated channel, and a
 // peer heard on two channels (a strong signal leaking into an adjacent one)
