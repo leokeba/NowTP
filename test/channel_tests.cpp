@@ -762,6 +762,37 @@ TEST(channel_busiest_tie_prefers_the_origin_channel) {
     CHECK_EQ(rig.fol[node]->lastSweep().sequence, 1u);
 }
 
+// A tie between the preferred channel and a lower one goes to the preferred.
+// (start() moves the follower to its preferred channel, so it is taken away
+// from it first: an anchor heard from another channel leads it elsewhere.)
+TEST(channel_busiest_tie_prefers_the_preferred_channel) {
+    FollowRig rig;
+    ChannelConfig cc;
+    cc.preferred = 9;
+    size_t anchor = rig.add(12, true);
+    rig.add(9, false);
+    rig.add(5, false);
+    size_t node = rig.add(7, false, cc);
+    rig.start();
+    CHECK_EQ(rig.chan(node), 9);  // start() moved it to the preferred channel
+    rig.net.run(1000);
+    // An anchor heard from another channel takes it away (First pick follows anchors).
+    rig.leak(anchor, node);
+    rig.net.run(10);
+    CHECK_EQ(rig.chan(node), 12);
+    rig.net.node(anchor).online = false;  // gone before the sweep: not part of the tie
+    rig.net.run(500);
+    CHECK(rig.fol[node]->sweep(rig.net.now()) == Status::Ok);
+    CHECK(rig.net.runUntil([&] { return !rig.fol[node]->searching(); }, 10000));
+    // 9 and 5 tie on one node each: the preferred (9) wins, not the lower channel.
+    CHECK_EQ(rig.chan(node), 9);
+    const ChannelSweep& s = rig.fol[node]->lastSweep();
+    CHECK(s.complete && !s.running);
+    CHECK_EQ(s.channel, 9);
+    CHECK_EQ(s.count(9), 1u);
+    CHECK_EQ(s.count(5), 1u);
+}
+
 // A sweep that hears nothing on any channel comes back to where it started,
 // and looks again after the retry.
 TEST(channel_sweep_comes_home_when_nothing_answers) {
