@@ -366,7 +366,7 @@ TEST(channel_search_skips_a_channel_not_allowed_in_this_country) {
     ChannelConfig cc;
     cc.dwellMs = 100;
     size_t node = rig.add(5, false, cc);
-    size_t anchor = rig.add(3, true);
+    rig.add(3, true);
     rig.net.node(node).radio.disallowedChannels.push_back(2);  // not allowed in this country
     rig.start();
     rig.net.run(1000);
@@ -645,8 +645,10 @@ TEST(channel_suspend_aborts_the_sweep_and_returns_home) {
 // the first one that answers.
 TEST(channel_sweep_restarts_a_first_found_search_from_where_it_began) {
     FollowRig rig;
-    size_t two = rig.add(2, false);
-    size_t sevenA = rig.add(7, false), sevenB = rig.add(7, false), sevenC = rig.add(7, false);
+    rig.add(2, false);
+    rig.add(7, false);
+    rig.add(7, false);
+    rig.add(7, false);
     size_t node = rig.add(5, false);
     rig.start();
     rig.net.run(1000);
