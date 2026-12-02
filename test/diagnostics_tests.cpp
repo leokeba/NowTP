@@ -139,6 +139,27 @@ TEST(diag_measure_is_directional) {
     CHECK(rig.net.node(b).radio.power == 20.0f);
 }
 
+// measure() validates its arguments before sending anything: no steps, no
+// frames per step, more steps than the responder can count, or a per-step
+// frame count above its bound all fail at once, and the node stays usable.
+TEST(diag_measure_rejects_invalid_arguments) {
+    DiagRig rig;
+    size_t a = rig.add(), b = rig.add();
+    std::vector<ProbeResult> fwd, rev;
+    CHECK(rig.diag[a]->measure(rig.net.mac(b), {}, 10, &fwd, &rev) == Status::InvalidArgument);
+    CHECK(rig.diag[a]->measure(rig.net.mac(b), {ProbeStep(PhyRate::B1M, 0)}, 0, &fwd, &rev) ==
+          Status::InvalidArgument);
+    std::vector<ProbeStep> tooMany;
+    for (size_t i = 0; i < 65; ++i) tooMany.push_back(ProbeStep(PhyRate::B1M, 0));  // kMaxSteps is 64 (private)
+    CHECK(rig.diag[a]->measure(rig.net.mac(b), tooMany, 10, &fwd, &rev) == Status::InvalidArgument);
+    CHECK(rig.diag[a]->measure(rig.net.mac(b), {ProbeStep(PhyRate::B1M, 0)}, 101, &fwd, &rev) ==
+          Status::InvalidArgument);  // above the 100 frames-per-step bound
+    CHECK(fwd.empty() && rev.empty());
+    CHECK(rig.net.node(a).radio.power == 20.0f);  // nothing went out
+    float req = 0;
+    CHECK(rig.diag[a]->ping(rig.net.mac(b), &req) == Status::Ok);  // not left busy
+}
+
 TEST(diag_finds_weak_supply_on_both_sides) {
     DiagRig rig;
     size_t a = rig.add(), b = rig.add();
