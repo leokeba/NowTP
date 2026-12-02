@@ -499,6 +499,69 @@ TEST(diag_burst_safety_net_deadline) {
     CHECK(!d3.set());
 }
 
+// A burst that is requested but not set up yet: nextTick() must name "now",
+// so the setup tick applies the step's rate and power at once instead of
+// waiting for an event. The window is between the request's handling (which
+// sends the acknowledgement) and b's first tick after it; attempt 0 keeps the
+// ack from lowering the power, which would hold the burst back on its own.
+TEST(diag_burst_setup_deadline_is_now) {
+    DiagRig rig;
+    size_t a = rig.add();
+    // b reports its frames 100 ms late: the burst's frames stay in flight, so
+    // the burst is still running when we look at it again.
+    size_t b = rig.add();
+    rig.net.node(b).txQueueMs = 100;
+
+    uint32_t t = rig.net.now();
+    // A burst request from a: one step at 54 Mbps and 10 dBm, four frames.
+    std::vector<uint8_t> payload = {
+        4,                            // kBurstRequest (private enum)
+        7, 0,                         // session
+        0,                            // attempt
+        4,                            // perStep
+        1,                            // nSteps
+        static_cast<uint8_t>(PhyRate::G54M), 40,  // rate, power in quarter dBm (10 dBm)
+    };
+    wire::Header h;
+    h.port = kDiagnosticsPort;
+    std::vector<uint8_t> f(wire::kCommonHeaderSize);
+    wire::encodeHeader(h, f.data());
+    f.insert(f.end(), payload.begin(), payload.end());
+    rig.net.inject(b, rig.net.mac(a), f);
+
+    // The request is handled (burst active, ack sent) but b has not ticked:
+    // the step is not set up yet, so the deadline is "now", before the net.
+    Deadline d(rig.net.now());
+    rig.diag[b]->nextTick(d);
+    CHECK(d.set());
+    CHECK_EQ(d.delay(), 0u);
+
+    // The setup tick applies the step and queues two frames behind the ack;
+    // with two in flight, only the safety net is due.
+    rig.net.run(10);
+    CHECK(rig.net.node(b).radio.bcast == PhyRate::G54M);
+    CHECK(rig.net.node(b).radio.power == 10.0f);
+    Deadline d2(rig.net.now());
+    rig.diag[b]->nextTick(d2);
+    CHECK(d2.set());
+    CHECK_EQ(d2.delay(), t + 30001u - rig.net.now());
+
+    // The frames are reported one by one, the last step ends, and the burst
+    // is done: radio restored, kBurstDone out (type 10), nothing due.
+    CHECK(rig.net.runUntil([&] {
+        for (const sim::Frame& fr : rig.net.log) {
+            if (fr.from == b && fr.data.size() > wire::kCommonHeaderSize + 3 &&
+                fr.data[wire::kCommonHeaderSize] == 10 /* kBurstDone */) return true;
+        }
+        return false;
+    }, 25000));
+    CHECK(rig.net.node(b).radio.bcast == PhyRate::Default);
+    CHECK(rig.net.node(b).radio.power == 20.0f);
+    Deadline d3(rig.net.now());
+    rig.diag[b]->nextTick(d3);
+    CHECK(!d3.set());
+}
+
 // A peer running its own procedure answers burst and apply requests with
 // "busy", so the requester sees the busy flag and yields: while b measures a
 // (forward only, which needs no answer from a's procedures) for as long as a
