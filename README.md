@@ -527,6 +527,8 @@ The wire format and the reliability scheme are described in [docs/PROTOCOL.md](d
 
 ## Development
 
+For boards by hand, TesserKIT's `tk` flashes with a MAC check, opens the serial console without resetting the board, reads and writes the tree over HTTP or serial, makes backups, and runs host tests and lint for every sibling: see [TesserKIT's docs/DEVELOPING.md](https://github.com/leokeba/TesserKIT/blob/main/docs/DEVELOPING.md).
+
 The protocol tests run on your computer, with AddressSanitizer and UndefinedBehaviorSanitizer:
 
 ```sh
