@@ -102,12 +102,31 @@ jobs:
           ./build/test/fuzz/fuzz_frames -max_len=4096 -max_total_time=60 \
                 build/corpus build/seeds/frames
 
+  # Lint what the build jobs never look at: the Python test and tool scripts
+  # and the workflow files themselves. Versions are pinned so a new linter
+  # release can't break main overnight; bump them deliberately. They come from
+  # PyPI through uv, not from GitHub's release assets, which refused downloads
+  # for days in December 2026 (the Arduino job's "server returned 618").
+  # actionlint checks each run: block with shellcheck only when it finds one
+  # on its PATH (it disables the rule silently without): the step pins
+  # shellcheck-py into actionlint's environment, so it runs on a known one.
+  # There are no shell scripts here to check in their own step.
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Lint Python with pyflakes
+        run: uvx 'pyflakes==4.1.0' scripts test
+      - name: Check workflows with actionlint
+        run: uv run --no-project --with 'shellcheck-py==0.11.0.1' --with 'actionlint-py==1.7.12.25' actionlint
+
   # Every push to main that passes becomes a release vX.Y.Z: a patch bump,
   # or more with a "Release: minor" or "Release: major" trailer in a commit
   # since the last tag. The version files are stamped in a commit only the
   # tag points at; main never gets one.
   release:
-    needs: [host-tests, host-tests-32bit, esp-idf, arduino, fuzz-smoke]
+    needs: [host-tests, host-tests-32bit, esp-idf, arduino, fuzz-smoke, lint]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     concurrency:
       group: release
