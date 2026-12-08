@@ -289,4 +289,5 @@ All messages are reliable unicast.
 ## Limits
 
 - **Message size.** Each side sets its own maximum message size. Receivers check the claimed size before allocating memory.
+- **Stream size.** An offer's claimed size is checked before the stream is accepted: one beyond 16 MiB is refused (too large), as are a zero chunk or window, a chunk that does not fit a message, a window holding more than 64 KiB, or a header over 200 bytes. Without the size cap a peer could claim a huge size and hold an incoming slot forever with one small valid chunk every <30 s, so new streams got refused busy.
 - **Reassembly.** The number of messages being reassembled at once is bounded, and so is their total memory. When either limit is reached, a new message is refused (busy), unless a partial message idle for three ack timeouts can make room (see [Reassembly admission](#reliable-delivery-unicast-only)).

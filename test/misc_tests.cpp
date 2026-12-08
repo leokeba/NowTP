@@ -397,6 +397,75 @@ TEST(stream_offer_chunk_near_2pow32) {
     CHECK(r.data.empty());
 }
 
+// An offer's size field was never checked against any limit (only chunk,
+// window and header were). A peer could declare size = 0xFFFFFFFF and hold one
+// of the four incoming slots forever by sending one small valid chunk every
+// <30 s — each data frame refreshes lastActivity, so the idle timeout never
+// fires, and new streams from other peers got rejected busy. The offer is now
+// refused when its size is beyond the cap (kMaxStreamSize, stream.cpp).
+TEST(stream_offer_oversized_size_is_refused) {
+    StreamRig rig;
+    size_t a = rig.add(), b = rig.add();
+    Received& r = rig.receiver();
+    rig.st[a]->onIncoming(collectInto(r));
+
+    const uint32_t id = 0x43;
+    std::vector<uint8_t> offer(15);
+    offer[0] = 1;  // kOffer
+    wire::putU32(offer.data() + 1, id);
+    wire::putU32(offer.data() + 5, 0xFFFFFFFFu);  // size: the whole uint32 range
+    wire::putU32(offer.data() + 9, 64);           // chunk: valid
+    offer[14] = 1;                                // window: valid
+
+    auto frameOf = [](uint16_t messageId, const std::vector<uint8_t>& payload) {
+        wire::Header h;
+        h.port = kStreamPort;
+        h.messageId = messageId;
+        std::vector<uint8_t> f(wire::kCommonHeaderSize + payload.size());
+        size_t off = wire::encodeHeader(h, f.data());
+        memcpy(f.data() + off, payload.data(), payload.size());
+        return f;
+    };
+    auto fromA = [&](uint8_t type, uint8_t* reasonOut) {
+        int n = 0;
+        for (const sim::Frame& f : rig.net.log) {
+            if (f.from != a) continue;
+            wire::Header h;
+            size_t off;
+            if (!wire::decodeHeader(f.data.data(), f.data.size(), h, off)) continue;
+            if (h.port == kStreamPort && f.data[off] == type) {
+                n++;
+                if (reasonOut) *reasonOut = f.data[off + 5];
+            }
+        }
+        return n;
+    };
+    auto dataAt = [&](uint32_t offset, uint32_t len) {
+        std::vector<uint8_t> d(9 + len);
+        d[0] = 4;  // kData
+        wire::putU32(d.data() + 1, id);
+        wire::putU32(d.data() + 5, offset);
+        for (uint32_t i = 0; i < len; ++i) d[9 + i] = static_cast<uint8_t>(offset + i);
+        return d;
+    };
+
+    rig.net.inject(a, rig.net.mac(b), frameOf(9, offer));
+    rig.net.run(2);
+
+    CHECK_EQ(rig.st[a]->incoming(), 0u);  // no slot held
+    uint8_t reason = 0;
+    CHECK_EQ(fromA(3, &reason), 1);  // kReject
+    CHECK_EQ(reason, 1);             // kTooLarge (Reject reason 1, stream.cpp)
+    CHECK(r.data.empty());
+
+    // The attacker's keep-alive chunk: with no stream state it is aborted, so
+    // it cannot hold the slot open the way chunks of an accepted stream do.
+    rig.net.inject(a, rig.net.mac(b), frameOf(10, dataAt(0, 10)));
+    rig.net.run(2);
+    CHECK_EQ(fromA(7, nullptr), 1);  // kAbort
+    CHECK(r.data.empty());
+}
+
 // The end message is a step like the chunks: it can fail (the receiver went
 // away, or stopped listening) and be retried until the sender gives up.
 TEST(stream_sender_gives_up_on_the_end) {
