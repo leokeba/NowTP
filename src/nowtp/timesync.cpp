@@ -299,7 +299,10 @@ void TimeSync::sent(TimeCarrier& carrier, uint32_t token, uint64_t txUs) {
 void TimeSync::offer(TimeCarrier& carrier, const Mac& device, bool acting, bool candidate, bool synced,
                      uint32_t now) {
     int l = linkOf(carrier);
-    if (l < 0) return;
+    // A carrier left out of the order is out of the election too: what it
+    // carries went with setCarrierOrder()'s drop, and its discovery events
+    // still arrive (the carrier stays attached, and tick() polls it).
+    if (l < 0 || !usable(static_cast<size_t>(l))) return;
     setOffer(static_cast<size_t>(l), device, acting, candidate, synced, false, now);
 }
 

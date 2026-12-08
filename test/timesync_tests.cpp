@@ -867,6 +867,40 @@ TEST(timesync_fails_over_between_carriers) {
     CHECK(rig.carrier(f) == "udp");
 }
 
+TEST(timesync_an_excluded_carrier_stops_counting_its_offers) {
+    // A carrier left out of the order goes out of the election: setCarrierOrder()
+    // drops what it carried ("nothing goes through it any more"). The transport
+    // keeps delivering its discovery events (the carrier stays attached and
+    // tick() still polls it), and those must not bring the offers back: the node
+    // would follow a reference none of its carriers reaches, asking it every
+    // second of one that can't, and a candidate would never take over.
+    CarrierRig rig;
+    FakeWire& udp = rig.wire("udp", 1);
+    size_t ref = rig.add(TimeRole::Reference, 8000000000ull, 0), f = rig.add(TimeRole::Follow, 1234ull, 30e-6);
+    rig.addRadio(ref);
+    EngineTimeCarrier& c = rig.addRadio(f);
+    udp.join(ref, *rig.ts[ref]);
+    udp.join(f, *rig.ts[f]);
+    rig.start();
+    CHECK(rig.net.runUntil([&] { return rig.ts[f]->synced(); }, 10000));
+    // Left out: what it carried goes with it, the reference stays (it is on udp too).
+    const char* order[] = {"udp"};
+    CHECK_EQ(rig.ts[f]->setCarrierOrder(order, 1, rig.net.now()), 1u);
+    CHECK(rig.ts[f]->status().reference == rig.ids[ref]);
+    // An acting reference with a lower MAC than the one followed, heard only
+    // through the excluded carrier's discovery.
+    Mac x;
+    const uint8_t xb[6] = {0x01, 0x00, 0x00, 0x00, 0x00, 0x01};
+    memcpy(x.bytes, xb, sizeof(x.bytes));
+    PeerInfo p;
+    p.mac = Mac{{0x02, 0, 0, 0, 0, 0x55}};  // its ESP-NOW address
+    p.deviceId = x;                         // the device id the other carriers name it by
+    p.timeReference = true;
+    c.peerEvent(PeerEvent::Found, p);
+    rig.ts[f]->tick(rig.net.now());
+    CHECK(rig.ts[f]->status().reference == rig.ids[ref]);  // x's offer did not come back
+}
+
 TEST(timesync_answers_on_the_carrier_asked) {
     // One reference serves a follower on each carrier.
     CarrierRig rig;
