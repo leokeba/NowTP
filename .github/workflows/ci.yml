@@ -121,12 +121,85 @@ jobs:
       - name: Check workflows with actionlint
         run: uv run --no-project --with 'shellcheck-py==0.11.0.1' --with 'actionlint-py==1.7.12.25' actionlint
 
+  # Gate src/ with clang-tidy 18. The host tree is built with clang and
+  # CMAKE_EXPORT_COMPILE_COMMANDS=ON (tests off: the compile database then
+  # holds exactly the sources of src/, which is what this job checks), and
+  # run-clang-tidy-18 runs over it with the check set of .clang-tidy (the
+  # set of the tidy-nowtp review of 2026-11-29). The job fails on findings
+  # beyond the baseline below, so new code is held to the check set without
+  # a cleanup of the old findings going first.
+  #
+  # The baseline is that review's 10 findings - all triaged, none a bug -
+  # plus the second stream.cpp widening e2952f7 added (kMaxStreamSize, the
+  # same check on the same file). Entries are file:check, stable under line
+  # shifts; an entry that no longer fires is a warning, not a failure, so
+  # fixing one should not need a workflow edit, but the list should be
+  # trimmed then. espnow_transport.cpp is not in the host compile database
+  # (it builds only under ESP-IDF); covering it needs its own database from
+  # an ESP-IDF build.
+  clang-tidy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Ubuntu 24.04 (ubuntu-latest) ships clang 18; its clang-tidy pulls in
+      # clang-tidy-18, which is where run-clang-tidy-18 lives. The version
+      # call keeps the job honest if the runner image ever moves off 18.
+      - name: Install clang and clang-tidy 18
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang clang-tidy
+          run-clang-tidy-18 --version
+      - name: Build the host tree under clang (compile database)
+        run: |
+          cmake -S . -B build-tidy -DCMAKE_CXX_COMPILER=clang++ \
+                -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DNOWTP_BUILD_TESTS=OFF
+          cmake --build build-tidy -j
+      - name: run-clang-tidy-18 over src/, beyond the baseline fails
+        run: |
+          if ! run-clang-tidy-18 -p build-tidy -quiet > tidy.log 2>&1; then
+            echo "::error::run-clang-tidy-18 failed; the last lines of its output:"
+            tail -20 tidy.log
+            exit 1
+          fi
+          # One "path:check" line per finding: neither the file nor the check
+          # moves when a line above them does.
+          grep 'warning:' tidy.log > tidy-warnings.txt || [ $? -eq 1 ]
+          sed -E "s#^$PWD/##" tidy-warnings.txt \
+            | sed -E 's/:[0-9]+:[0-9]+: warning:.*\[([A-Za-z0-9.,-]+)\]$/:\1/' \
+            | LC_ALL=C sort > tidy-found.txt
+          cat > tidy-baseline.txt <<'BASELINE'
+          src/nowtp/channel.cpp:bugprone-branch-clone
+          src/nowtp/channel.cpp:bugprone-branch-clone
+          src/nowtp/channel.cpp:clang-analyzer-deadcode.DeadStores
+          src/nowtp/crypto.cpp:bugprone-implicit-widening-of-multiplication-result
+          src/nowtp/crypto.cpp:bugprone-implicit-widening-of-multiplication-result
+          src/nowtp/crypto.cpp:bugprone-implicit-widening-of-multiplication-result
+          src/nowtp/crypto.cpp:bugprone-implicit-widening-of-multiplication-result
+          src/nowtp/diagnostics.cpp:performance-inefficient-vector-operation
+          src/nowtp/engine.cpp:clang-analyzer-deadcode.DeadStores
+          src/nowtp/stream.cpp:bugprone-implicit-widening-of-multiplication-result
+          src/nowtp/stream.cpp:bugprone-implicit-widening-of-multiplication-result
+          BASELINE
+          LC_ALL=C sort -o tidy-baseline.txt tidy-baseline.txt
+          new=$(LC_ALL=C comm -13 tidy-baseline.txt tidy-found.txt)
+          gone=$(LC_ALL=C comm -23 tidy-baseline.txt tidy-found.txt)
+          if [ -n "$gone" ]; then
+            echo "::warning::baseline entries no longer fire; trim them from the baseline in ci.yml:"
+            echo "$gone"
+          fi
+          if [ -n "$new" ]; then
+            echo "::error::clang-tidy findings beyond the baseline (fix them, or add them to the baseline above if deliberate):"
+            echo "$new"
+            exit 1
+          fi
+          echo "clang-tidy: $(wc -l < tidy-found.txt) finding(s), all within the baseline."
+
   # Every push to main that passes becomes a release vX.Y.Z: a patch bump,
   # or more with a "Release: minor" or "Release: major" trailer in a commit
   # since the last tag. The version files are stamped in a commit only the
   # tag points at; main never gets one.
   release:
-    needs: [host-tests, host-tests-32bit, esp-idf, arduino, fuzz-smoke, lint]
+    needs: [host-tests, host-tests-32bit, esp-idf, arduino, fuzz-smoke, lint, clang-tidy]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     concurrency:
       group: release

@@ -1,0 +1,18 @@
+# The check set of the CI clang-tidy job (.github/workflows/ci.yml, the
+# clang-tidy job): the set of the tidy-nowtp review of 2026-11-29, which
+# proposed that job - defects only: bugprone, the static analyzer,
+# concurrency and performance.
+#
+# Two bugprone checks are dropped on purpose, as in that review:
+# easily-swappable-parameters fires on some 30 (channel, now) and
+# (port, flags) pairs, the codebase's idiom for passing them together, and
+# narrowing-conversions flags two int-to-float divisions in diagnostics
+# that were reviewed and are not bugs. modernize-* and readability-* are
+# not in the stack's set either: the core must remain C++11 (AGENTS.md,
+# Arduino-ESP32 2.x builds with gnu++11), where they suggest things the
+# standard forbids (make_unique, and the like).
+#
+# Header diagnostics are left at clang-tidy's default (off): a header is
+# checked once per translation unit that includes it, so the same finding
+# repeats a dozen times. The job gates the .cpp files of src/.
+Checks: '-*,bugprone-*,clang-analyzer-*,concurrency-*,performance-*,-bugprone-easily-swappable-parameters,-bugprone-narrowing-conversions'
