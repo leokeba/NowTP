@@ -377,6 +377,12 @@ void ChannelFollower::record(uint8_t channel, uint32_t since) {
 
 // Most nodes, then most anchors, then where we are, then the preferred
 // channel, then the lowest; 0 when no channel answered.
+//
+// beginSearch() lays plan_ out with the origin last and the preferred (when
+// it is not the origin) first, every channel exactly once. So mid-iteration
+// `best` is never the origin, and the preferred is only ever processed while
+// `best == 0`, which already counts as better. In a tie the origin is only
+// ever the challenger and the preferred only ever the incumbent.
 uint8_t ChannelFollower::busiest() const {
     uint8_t best = 0;
     size_t bestNodes = 0, bestAnchors = 0;
@@ -385,14 +391,10 @@ uint8_t ChannelFollower::busiest() const {
         if (n == 0) continue;
         bool better = best == 0 || n > bestNodes || (n == bestNodes && a > bestAnchors);
         if (!better && n == bestNodes && a == bestAnchors) {
-            if (best == origin_) {
-                better = false;
-            } else if (c == origin_) {
+            if (c == origin_) {
                 better = true;
             } else if (best == config_.preferred) {
                 better = false;
-            } else if (c == config_.preferred) {
-                better = true;
             } else {
                 better = c < best;
             }
