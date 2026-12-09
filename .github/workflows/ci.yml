@@ -138,12 +138,16 @@ jobs:
   # (it builds only under ESP-IDF); covering it needs its own database from
   # an ESP-IDF build.
   clang-tidy:
-    runs-on: ubuntu-latest
+    # Ubuntu 24.04, not ubuntu-latest: the baseline below was measured with
+    # clang-tidy 18, which 24.04 ships; ubuntu-latest moved to 26.04 (clang
+    # 21) in December 2026, without run-clang-tidy-18, and another version
+    # would find other things.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      # Ubuntu 24.04 (ubuntu-latest) ships clang 18; its clang-tidy pulls in
-      # clang-tidy-18, which is where run-clang-tidy-18 lives. The version
-      # call keeps the job honest if the runner image ever moves off 18.
+      # Ubuntu 24.04 ships clang 18; its clang-tidy pulls in clang-tidy-18,
+      # which is where run-clang-tidy-18 lives. The version call keeps the
+      # job honest if the image ever moves off 18.
       - name: Install clang and clang-tidy 18
         run: |
           sudo apt-get update
