@@ -152,7 +152,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang clang-tidy
-          run-clang-tidy-18 --version
+          clang-tidy-18 --version
+          command -v run-clang-tidy-18
       - name: Build the host tree under clang (compile database)
         run: |
           cmake -S . -B build-tidy -DCMAKE_CXX_COMPILER=clang++ \
