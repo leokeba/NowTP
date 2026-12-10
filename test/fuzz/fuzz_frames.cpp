@@ -844,7 +844,7 @@ private:
         }
         // Diagnostics::MsgType is private. The replies: 9 Pong, 3 Report,
         // 5 BurstAck, 7 ApplyAck, 10 BurstDone, 1 a burst probe (which
-        // measure()'s reverse direction counts); 7 picks any byte. With bit
+        // measure()'s reverse direction counts); 6 or 7 picks any byte. With bit
         // 0x20 the answer follows the request: each reply is the request's
         // type plus one (Ping→Pong, Collect→Report, BurstRequest→BurstAck,
         // Apply→ApplyAck), so one operation answers whatever the procedure
@@ -854,7 +854,7 @@ private:
         if (how & 0x20) {
             type = request ? static_cast<uint8_t>(request + 1) : 9;
         } else {
-            type = (how & 7) == 7 ? in_.u8() : kReplyTypes[how & 7];
+            type = (how & 7) >= 6 ? in_.u8() : kReplyTypes[how & 7];
             if (how & 0x08) session = in_.u16();  // a session of the input's choice
         }
         std::vector<uint8_t> d;

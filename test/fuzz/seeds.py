@@ -58,10 +58,11 @@ def diagreply(peer, how, step=0, body=b"", flags=0, mhow=0):
     4 BurstDone, 5 a burst probe, 7 any byte), 0x08 a chosen session (then u16),
     0x10 a resize one byte longer (then u8), 0x20 auto: the reply follows the
     request the target made (Ping->Pong, Collect->Report, BurstRequest->BurstAck,
-    Apply->ApplyAck). step: the reply-power / burst-step byte. body: the payload
+    Apply->ApplyAck). 6 or 7 in the low bits pick any type byte (then u8).
+    step: the reply-power / burst-step byte. body: the payload
     after the 4-byte header (type, session, step)."""
     out = bytes([DIAGREPLY, peer, how])
-    if (how & 7) == 7 and not how & 0x20:
+    if (how & 7) >= 6 and not how & 0x20:
         out += bytes([0])  # the type: any byte
     if how & 0x08 and not how & 0x20:
         out += u16(0x1234)  # the session
