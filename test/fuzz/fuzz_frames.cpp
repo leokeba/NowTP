@@ -6,8 +6,9 @@
 // four fake peers: raw frames, messages they build (fragmented, sealed with
 // the installation key or not, with chosen epochs and sequence numbers),
 // answers to the target's challenges, acks for its messages, time sync
-// responses, announcements, replays, and the target's own actions (sending,
-// streaming, a pairing window) in between.
+// responses, announcements, answers to the target's diagnostics requests,
+// replays, and the target's own actions (sending, streaming, a pairing
+// window, a blocking diagnostics procedure) in between.
 //
 // Beyond ASan and UBSan, the simulator aborts on a frame larger than its
 // destination takes, or on a second frame in flight; and with a heap limit,
@@ -49,6 +50,12 @@ constexpr size_t kMaxOps = 256;
 // the target (and the harness) compute one: a few per input are enough.
 constexpr size_t kMaxProcedures = 2;
 constexpr size_t kMaxPairingMessages = 6;
+// A diagnostics procedure measures at every power and rate and blocks for up
+// to a few seconds of simulation: keep them few per input, as with pairing.
+constexpr size_t kMaxDiagProcedures = 2;
+// DiagnosticsConfig's maxBurstFrames, as the harness sets it below: measure()
+// refuses more frames than this in one call.
+constexpr size_t kMaxBurstFrames = 40;
 
 // Security's message, ack and challenge keys, derived as it does.
 struct Keys {
@@ -244,7 +251,7 @@ public:
         streams_->onIncoming([this](const StreamInfo& info, StreamSink& sink) { return accept(info, sink); });
         DiagnosticsConfig gc;
         gc.acceptRemoteTuning = (mode & 0x80) != 0;
-        gc.maxBurstFrames = 40;
+        gc.maxBurstFrames = kMaxBurstFrames;
         diag_.reset(new Diagnostics(engine(), node.radio, *this, gc));
         engine().listen(kAppPort, [this](const Message& m) { app(m); });
 
@@ -318,13 +325,14 @@ private:
         fprintf(stderr,
                 "fuzz_frames: %u ms, frames in %u invalid %u, messages in %u dropped %u refused %u auth-rejected %u, "
                 "reassembly refused %u | security: challenges %u answered %u verified %u replays %u forgeries %u | "
-                "peers %zu | time: synced %d reference %d rounds %u | streams in %zu out %zu | key %d, pairing %s\n",
+                "peers %zu | time: synced %d reference %d rounds %u | streams in %zu out %zu | key %d, pairing %s, "
+                "diag procs %zu\n",
                 elapsed(), static_cast<unsigned>(st.framesReceived), static_cast<unsigned>(st.framesInvalid),
                 static_cast<unsigned>(st.messagesReceived), static_cast<unsigned>(st.messagesDropped),
                 static_cast<unsigned>(st.messagesRefused), static_cast<unsigned>(st.authRejected),
                 static_cast<unsigned>(st.reassemblyRefused), c.challengesSent, c.challengesAnswered, c.epochsVerified,
                 c.replaysRejected, c.forgeriesRejected, disc_->peers().size(), t.synced, t.isReference, t.rounds,
-                streams_->incoming(), streams_->outgoing(), sec_->enabled(), toString(pairing_));
+                streams_->incoming(), streams_->outgoing(), sec_->enabled(), toString(pairing_), diagProcedures_);
     }
 
     Engine& engine() { return net_.engine(target_); }
@@ -512,7 +520,7 @@ private:
     void op(bool inProcedure) {
         uint8_t code = in_.u8();
         Peer& p = peer(in_.u8());
-        switch (code % 18) {
+        switch (code % 20) {
             case 0: {  // a raw frame
                 put(p, in_.bytes(in_.u16() % (wire::kMaxFrameSize + 1)));
                 break;
@@ -608,6 +616,59 @@ private:
                 }
                 break;
             }
+            case 18: {  // a blocking diagnostics procedure (the peers carry on meanwhile)
+                uint8_t b = in_.u8();
+                if (inProcedure || diagProcedures_++ >= kMaxDiagProcedures) break;
+                Mac dst = macOf(p);
+                uint8_t which = b & 7;
+                if (which == 0) {  // ping
+                    float req = 0, rep = 0;
+                    diag_->ping(dst, (b & 8) ? &req : nullptr, (b & 8) ? &rep : nullptr);
+                } else if (which == 1) {  // measure, forward and/or reverse
+                    size_t n = 1 + in_.u8() % 4;
+                    std::vector<ProbeStep> steps;
+                    for (size_t i = 0; i < n; ++i) {
+                        steps.push_back(ProbeStep(static_cast<PhyRate>(in_.u8() % kPhyRateCount),
+                                                  static_cast<float>(in_.u8() % 24)));
+                    }
+                    uint8_t frames = 1 + in_.u8() % 40;
+                    if (static_cast<size_t>(frames) * n > kMaxBurstFrames) {  // the config's limit
+                        frames = static_cast<uint8_t>(kMaxBurstFrames / n);
+                    }
+                    std::vector<ProbeResult> fwd, rev;
+                    diag_->measure(dst, steps, frames, (b & 0x10) ? &fwd : nullptr, (b & 0x20) ? &rev : nullptr);
+                } else if (which == 2) {  // diagnose
+                    LinkDiagnosis d;
+                    // A low framesPerStep: diagnose() measures at every power of
+                    // the ladder and every rate, which must fit maxBurstFrames.
+                    diag_->diagnose(dst, d, 1 + in_.u8() % 2);
+                } else if (which == 3) {  // optimize
+                    OptimizeOptions o;
+                    o.framesPerStep = 1 + in_.u8() % 2;  // the diagnose() inside: as above
+                    o.minDeliveryRatio = static_cast<float>(in_.u8()) / 255.0f;
+                    o.allowOfdm = (b & 0x10) == 0;
+                    o.allowLongRange = (b & 0x20) == 0;
+                    o.apply = (b & 0x40) != 0;
+                    o.maxTxPowerDbm = (b & 0x80) ? static_cast<float>(in_.u8() % 24) : 0;
+                    LinkProfile out;
+                    diag_->optimize(dst, o, out);
+                } else if (which == 4) {  // deep discovery
+                    DeepDiscoveryOptions o;
+                    o.dwellMs = 50 + 50 * (in_.u8() % 10);
+                    o.checkLongRange = (b & 0x10) != 0;
+                    o.checkTxPower = (b & 0x20) != 0;
+                    if (b & 0x40) {  // a couple of channels; without it, all of them
+                        o.channels.push_back(1 + in_.u8() % 13);
+                        o.channels.push_back(1 + in_.u8() % 13);
+                    }
+                    DeepDiscoveryReport rep;
+                    diag_->deepDiscover(o, rep);
+                }
+                break;
+            }
+            case 19:
+                diagReply(p);
+                break;
         }
     }
 
@@ -757,6 +818,55 @@ private:
         }
         header(d, h);
         put(p, d);
+    }
+
+    // An answer to the target's latest diagnostics request to `p`: a Pong, a
+    // Report, a BurstAck, an ApplyAck, a BurstDone, or burst probes of its
+    // own, with the payload the input picks. The session comes from the
+    // request the target sent, so a seed need not know it; the input may
+    // choose one instead (a reply that matches no pending one is dropped, as
+    // a peer that answered the wrong session would be).
+    void diagReply(Peer& p) {
+        uint8_t how = in_.u8();
+        // The latest request (8 Ping, 2 Collect, 4 BurstRequest, 6 Apply)
+        // carries its session in bytes 1 and 2.
+        uint16_t session = 0;
+        uint8_t request = 0;
+        Sent s;
+        for (size_t skip = 0; skip < 4 && lastSent(macOf(p), kDiagnosticsPort, wire::Type::Single, s, skip);
+             ++skip) {
+            uint8_t t = s.len >= 3 ? s.payload[0] : 0;
+            if (t == 8 || t == 2 || t == 4 || t == 6) {
+                request = t;
+                session = static_cast<uint16_t>(s.payload[1] | (s.payload[2] << 8));
+                break;
+            }
+        }
+        // Diagnostics::MsgType is private. The replies: 9 Pong, 3 Report,
+        // 5 BurstAck, 7 ApplyAck, 10 BurstDone, 1 a burst probe (which
+        // measure()'s reverse direction counts); 7 picks any byte. With bit
+        // 0x20 the answer follows the request: each reply is the request's
+        // type plus one (Ping→Pong, Collect→Report, BurstRequest→BurstAck,
+        // Apply→ApplyAck), so one operation answers whatever the procedure
+        // waits for. Without a request found, that is a Pong.
+        static const uint8_t kReplyTypes[6] = {9, 3, 5, 7, 10, 1};
+        uint8_t type;
+        if (how & 0x20) {
+            type = request ? static_cast<uint8_t>(request + 1) : 9;
+        } else {
+            type = (how & 7) == 7 ? in_.u8() : kReplyTypes[how & 7];
+            if (how & 0x08) session = in_.u16();  // a session of the input's choice
+        }
+        std::vector<uint8_t> d;
+        d.push_back(type);
+        d.push_back(static_cast<uint8_t>(session));
+        d.push_back(static_cast<uint8_t>(session >> 8));
+        d.push_back(in_.u8());  // the byte the procedures read as reply power, or a burst step
+        size_t n = in_.u8() % 134;  // kMaxReport is 5 + 2 * 64 steps
+        std::vector<uint8_t> rest = in_.bytes(n);
+        d.insert(d.end(), rest.begin(), rest.end());
+        if (how & 0x10) d.resize(in_.u8() % (d.size() + 2));  // truncated, or a little longer
+        message(p, kDiagnosticsPort, d);
     }
 
     // A discovery announcement from `p`, with fields the input picks.
@@ -921,7 +1031,7 @@ private:
     uint32_t rng_ = 12345;
     bool withKey_ = false;
     Status pairing_ = Status::InvalidState;  // the last pairing procedure's outcome
-    size_t procedures_ = 0, pairingMessages_ = 0;
+    size_t procedures_ = 0, pairingMessages_ = 0, diagProcedures_ = 0;
     std::vector<Peer> peers_;
     std::vector<std::pair<size_t, std::vector<uint8_t>>> history_;
     std::unique_ptr<FrameSizes> sizes_;

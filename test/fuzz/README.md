@@ -17,12 +17,13 @@ The target is one simulated node (`test/sim.h`) running the engine with discover
 - replays of recent frames, unchanged or with a byte flipped, from the same or another peer;
 - "reflections": the target's own latest frame on a port, with a few bytes changed, sent back by a peer (requests become answers: stream offers, pairing, diagnostics);
 - pairing, played honestly from either side: a joiner's request, proof and done message in the target's pairing window, or a member's offer and sealed installation key for the target's own pairing attempt (each with a tag the input may spoil);
-- the target's own actions: messages (reliable, latest-only, broadcast, with a deadline), streams, a pairing window or a pairing attempt (the peers' operations go on while it waits), discovery queries and channel moves, a radio that refuses frames for a while, a peer rebooting;
+- answers to the target's latest diagnostics request: a Pong, a Report, a BurstAck (possibly "busy"), an ApplyAck, a BurstDone, or burst probes, with the payload the input picks and either the request's session or a chosen one — or, automatically, the reply the pending request calls for (Ping→Pong, Collect→Report, BurstRequest→BurstAck, Apply→ApplyAck), so one operation answers whatever the procedure waits for;
+- the target's own actions: messages (reliable, latest-only, broadcast, with a deadline), streams, a pairing window or a pairing attempt, a blocking diagnostics procedure against a peer — ping, measure, diagnose, optimize, deep discovery, with the procedure's arguments from the input (the peers' operations go on while it waits) — discovery queries and channel moves, a radio that refuses frames for a while, a peer rebooting;
 - time passing.
 
-The peers seal and tag as `Security` does, with the key the harness holds, so authenticated traffic gets past the tag checks into the replay window, the ack binding and the services behind it. What isn't covered: the blocking diagnostics procedures, and the ESP-NOW transport itself (platform code).
+The peers seal and tag as `Security` does, with the key the harness holds, so authenticated traffic gets past the tag checks into the replay window, the ack binding and the services behind it. What isn't covered: the ESP-NOW transport itself (platform code).
 
-`NOWTP_FUZZ_VERBOSE=1` prints, after each input, what it reached: frames and messages in, challenges and verified epochs, replays rejected, peers, time sync rounds, streams, the key and the last pairing's outcome.
+`NOWTP_FUZZ_VERBOSE=1` prints, after each input, what it reached: frames and messages in, challenges and verified epochs, replays rejected, peers, time sync rounds, streams, the key, the last pairing's outcome and the diagnostics procedures run.
 
 ## Running
 
