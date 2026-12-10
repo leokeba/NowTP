@@ -4,7 +4,8 @@
 Each seed is a short scenario in the harness's input language: two
 configuration bytes, then operations (see Harness::op() in fuzz_frames.cpp).
 They reach the deeper states quickly: a verified epoch, a reassembled
-message, a time reference followed, a stream offered, a pairing window.
+message, a time reference followed, a stream offered, a pairing window,
+diagnostics procedures answered by the peers.
 
 usage: seeds.py DIR
 """
@@ -14,7 +15,7 @@ import sys
 
 # Operation codes (Harness::op()).
 RAW, MESSAGE, WAIT, CHALLENGE, ACK, TIME, ANNOUNCE, REPLAY, REFLECT, SEND, STREAM, PAIR, REBOOT, BUSY, DISCOVER, \
-    JOINER, MEMBER = (0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17)
+    JOINER, MEMBER, DIAGPROC, DIAGREPLY = (0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19)
 # Port selectors of MESSAGE.
 APP, STREAMS, TIMESYNC, SECURITY, DIAG, DISCOVERY = range(6)
 # Mode bits.
@@ -40,6 +41,35 @@ def message(peer, port, payload, flags=0x01, how=0, extra=b""):
     if how & 0x10 or len(payload) > 200:
         out += u16(100)  # fragment size
     return out
+
+
+def diagproc(peer, b, extra=b""):
+    """DIAGPROC: the target runs a blocking diagnostics procedure against `peer`.
+    b & 7: 0 ping, 1 measure, 2 diagnose, 3 optimize, 4 deep discovery; the
+    higher bits are the procedure's options (see op() case 18 in fuzz_frames.cpp).
+    extra: the option bytes the procedure reads from the input, in order."""
+    return bytes([DIAGPROC, peer, b]) + extra
+
+
+def diagreply(peer, how, step=0, body=b"", flags=0, mhow=0):
+    """DIAGREPLY: an answer to the target's latest diagnostics request to `peer`;
+    the session is taken from that request, so a seed need not know it.
+    how bits 0-6 pick the reply type (0 Pong, 1 Report, 2 BurstAck, 3 ApplyAck,
+    4 BurstDone, 5 a burst probe, 7 any byte), 0x08 a chosen session (then u16),
+    0x10 a resize one byte longer (then u8), 0x20 auto: the reply follows the
+    request the target made (Ping->Pong, Collect->Report, BurstRequest->BurstAck,
+    Apply->ApplyAck). step: the reply-power / burst-step byte. body: the payload
+    after the 4-byte header (type, session, step)."""
+    out = bytes([DIAGREPLY, peer, how])
+    if (how & 7) == 7 and not how & 0x20:
+        out += bytes([0])  # the type: any byte
+    if how & 0x08 and not how & 0x20:
+        out += u16(0x1234)  # the session
+    out += bytes([step])
+    out += bytes([len(body)]) + body
+    if how & 0x10:
+        out += bytes([len(body) + 5])  # resize one byte longer than the reply is
+    return out + bytes([flags, mhow])
 
 
 def seeds():
@@ -94,6 +124,62 @@ def seeds():
     # Diagnostics: a ping and a burst request.
     s["diag"] = bytes([0, 0]) + message(0, DIAG, bytes([8, 1, 0, 0])) + wait(20) + \
         message(0, DIAG, bytes([4, 2, 0, 0, 5, 2, 1, 40, 2, 40])) + wait(300)
+    # The target's blocking diagnostics procedures, answered by the peers.
+    # Inside a procedure each operation runs at one of its waits (a few ms);
+    # a reply that arrives when nothing of its kind is pending is dropped, as
+    # on a real network. The auto replies follow whatever request the target
+    # made (Ping->Pong, Collect->Report, BurstRequest->BurstAck,
+    # Apply->ApplyAck), so they answer a procedure's requests whenever they
+    # land; BurstDone and the busy answer are explicit. A diagnose run needs
+    # about fifty operations — its burst phases eat one per step — so the
+    # tails repeat an auto pair plus a BurstDone, which keeps every wait
+    # answered without the seed having to know the schedule.
+    # The Report body: 16 steps. Step 0 (20 dBm) lost with a very weak RSSI
+    # (a weak signal to report), steps 1-5 (17 down to 8 dBm) received with
+    # RSSI falling 1 dB per dB of power (a power response just under the 0.5
+    # bound, so diagnose() reports it, and a ceiling below the driver's 20),
+    # 5 and 2 dBm lost, and every OFDM step lost (OFDM fails at every power).
+    mixed = bytes([16, 0, 150, 100, 199, 100, 198, 100, 197, 100, 196, 100, 195, 0, 0, 0, 0]) + \
+        bytes([0, 0]) * 8
+    auto = diagreply(0, 0x20, body=mixed)  # follows whatever request the target made
+    done = diagreply(0, 4)  # BurstDone
+    busy = diagreply(0, 2, body=bytes([0, 1]))  # a BurstAck: the peer stays busy (data[5] & 1)
+    probe = [diagreply(0, 5, step=i % 4, body=bytes([0, 1])) for i in range(4)]  # burst probes, steps 0-3
+    # The burst probes feed the reverse direction's counters, so the peer's
+    # transmit ceiling gets found too.
+    tail = (auto * 2 + done + probe[0] + probe[1] + probe[2] + probe[3]) * 8
+    s["diag_ping"] = bytes([0, 0]) + diagproc(0, 0x08) + diagreply(0, 0x20, step=68, body=bytes([68])) * 3 + wait(100)
+    # measure: two steps at 16 dBm B2M, two frames each way.
+    s["diag_measure"] = bytes([0, 0]) + diagproc(0, 0x31, bytes([1, 1, 16, 1, 16, 1])) + \
+        auto * 6 + probe[0] * 2 + probe[1] * 2 + probe[2] + probe[3] + done * 3 + wait(300)
+    s["diag_diagnose"] = bytes([0, 0]) + diagproc(0, 0x02, bytes([0])) + tail + wait(500)
+    # optimize: applies, so the peer answers ApplyAck; the reliable verify probe
+    # is acknowledged by the peer's engine.
+    s["diag_optimize"] = bytes([0, 0]) + diagproc(0, 0x43, bytes([0, 242])) + tail + auto * 4 + wait(1000)
+    # a peer that stays busy: measure()'s reverse direction yields up to twenty
+    # times and then reports QueueFull. Each cycle eats the busy answer and one
+    # operation for the yield.
+    s["diag_busy"] = bytes([0, 0]) + diagproc(0, 0x21, bytes([0, 0, 16, 0])) + busy * 45
+    # a ping answered only at reduced power: the first attempt's 400 ms wait
+    # eats one operation per 5 ms (80 waits), the second attempt gets a Pong,
+    # and the full-power retry goes unanswered — diagnose() then reports that
+    # the peer only heard us at lower power.
+    s["diag_retry"] = bytes([0, 0]) + diagproc(0, 0x02, bytes([0])) + wait(1) * 80 + auto + wait(1) * 2
+    # a diagnose whose peer never answers: every attempt times out, and the
+    # report says PeerUnresponsive.
+    s["diag_noreply"] = bytes([0, 0]) + diagproc(0, 0x02, bytes([0]))
+    # A peer that hears none of our frames: Reports with no step received, so
+    # diagnose() reports DoesNotHearUs for both sides.
+    blank = diagreply(0, 0x20)  # auto, no body
+    s["diag_blank"] = bytes([0, 0]) + diagproc(0, 0x02, bytes([0])) + (blank * 2 + done) * 14 + wait(500)
+    # deep discovery: while the channels are scanned, one peer sends foreign
+    # (non-NowTP) traffic and the peers announce; the last announcement (from
+    # another channel, 250-byte frames only) is the one the report sees.
+    ann = bytes([ANNOUNCE, 0, 0]) + u16(1470) + bytes([2]) + b"a0" + bytes([0, 0x04, 1]) + u32(16384) + bytes([0])
+    ann2 = bytes([ANNOUNCE, 0, 0]) + u16(250) + bytes([2]) + b"a1" + bytes([0, 0x04, 7]) + u32(16384) + bytes([0])
+    raw = bytes([RAW, 0]) + u16(8) + bytes([0xDE, 0xAD, 0xBE, 0xEF, 0, 0, 0, 0])
+    s["diag_deep"] = bytes([0, 0]) + diagproc(0, 0x34, bytes([1])) + \
+        raw + ann + ann + ann2 + wait(2000)
     return s
 
 
