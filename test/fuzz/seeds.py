@@ -31,7 +31,9 @@ def u32(v):
 
 
 def wait(ms):
-    return bytes([WAIT, 0, ms - 1]) if ms <= 256 else bytes([WAIT, 0, 0x80 | min(ms // 10, 127)])
+    # The harness reads the byte as ms-1 below 0x80, and as 10x the low bits
+    # at or above it: exact only up to 128, then multiples of 10.
+    return bytes([WAIT, 0, ms - 1]) if ms <= 128 else bytes([WAIT, 0, 0x80 | min(ms // 10, 127)])
 
 
 def message(peer, port, payload, flags=0x01, how=0, extra=b""):
