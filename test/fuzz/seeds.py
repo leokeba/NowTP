@@ -4,8 +4,9 @@
 Each seed is a short scenario in the harness's input language: two
 configuration bytes, then operations (see Harness::op() in fuzz_frames.cpp).
 They reach the deeper states quickly: a verified epoch, a reassembled
-message, a time reference followed, a stream offered, a pairing window,
-diagnostics procedures answered by the peers.
+message, a time reference followed, a calibration round run, a stream offered
+and acked to its end, a pairing window, diagnostics procedures answered by
+the peers.
 
 usage: seeds.py DIR
 """
@@ -15,7 +16,8 @@ import sys
 
 # Operation codes (Harness::op()).
 RAW, MESSAGE, WAIT, CHALLENGE, ACK, TIME, ANNOUNCE, REPLAY, REFLECT, SEND, STREAM, PAIR, REBOOT, BUSY, DISCOVER, \
-    JOINER, MEMBER, DIAGPROC, DIAGREPLY = (0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19)
+    JOINER, MEMBER, DIAGPROC, DIAGREPLY, CAL, STREAMRECV = (0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
+                                                            18, 19, 20, 21)
 # Port selectors of MESSAGE.
 APP, STREAMS, TIMESYNC, SECURITY, DIAG, DISCOVERY = range(6)
 # Mode bits.
@@ -112,6 +114,20 @@ def seeds():
     s["stream"] = bytes([0, 0]) + message(0, STREAMS, offer) + wait(20) + \
         message(0, STREAMS, bytes([4]) + u32(7) + u32(0) + bytes(400), how=0x10) + wait(20) + \
         bytes([STREAM, 1]) + u16(5000) + u16(1000) + bytes([2, 0]) + wait(20) + bytes([REFLECT, 1, 0, 1, 0, 2, 0x01, 0]) + wait(100)
+    # A follower asking the acting reference to measure it: a calibration
+    # request (5 s interval), then stamped answers to the reference's round --
+    # one request every 15 ms once the 2 s the request schedules it for is up,
+    # so a CAL op every 15 ms from there walks the round to its end.
+    s["calibrate"] = bytes([REFERENCE, 0]) + bytes([CAL, 0, 5]) + wait(250) * 8 + wait(1) + \
+        b"".join(bytes([CAL, 0, 0]) + wait(15) for _ in range(9)) + wait(301) + wait(20)
+    # A stream the target offers, accepted, and its chunks acked: the accept op
+    # acks the target's latest reliable frame (a chunk once the chunks are out,
+    # the offer while it waits), so repeated ops walk the stream to its end
+    # frame, which gets acked too.
+    s["streamack"] = bytes([0, 0]) + bytes([STREAM, 0]) + u16(300) + u16(150) + bytes([2, 0]) + wait(20) + \
+        bytes([STREAMRECV, 0, 0x00]) + u16(0) + bytes([0, 0]) + wait(20) + \
+        bytes([ACK, 0, 0x00]) + u16(0) + bytes([1, 0]) + wait(20) + \
+        bytes([ACK, 0, 0x00]) + u16(0) + bytes([0, 0]) + wait(20) + wait(20)
     # A pairing window with a request in it, and an attempt to join.
     req = bytes([3]) + bytes(range(32)) + bytes(range(16))
     s["pairing"] = bytes([KEY, 0]) + bytes([PAIR, 0, 0x80 | 20]) + message(1, SECURITY, req) + wait(20) + \

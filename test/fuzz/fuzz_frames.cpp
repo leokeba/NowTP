@@ -7,8 +7,10 @@
 // the installation key or not, with chosen epochs and sequence numbers),
 // answers to the target's challenges, acks for its messages, time sync
 // responses, announcements, answers to the target's diagnostics requests,
-// replays, and the target's own actions (sending, streaming, a pairing
-// window, a blocking diagnostics procedure) in between.
+// replays, a calibration round answered as the follower that asked for it,
+// a stream accepted and its chunks acked, and the target's own actions
+// (sending, streaming, a pairing window, a blocking diagnostics procedure)
+// in between.
 //
 // Beyond ASan and UBSan, the simulator aborts on a frame larger than its
 // destination takes, or on a second frame in flight; and with a heap limit,
@@ -520,7 +522,7 @@ private:
     void op(bool inProcedure) {
         uint8_t code = in_.u8();
         Peer& p = peer(in_.u8());
-        switch (code % 20) {
+        switch (code % 22) {
             case 0: {  // a raw frame
                 put(p, in_.bytes(in_.u16() % (wire::kMaxFrameSize + 1)));
                 break;
@@ -668,6 +670,12 @@ private:
             }
             case 19:
                 diagReply(p);
+                break;
+            case 20:
+                calibrateFollower(p);
+                break;
+            case 21:
+                acceptStream(p, inProcedure);
                 break;
         }
     }
@@ -818,6 +826,81 @@ private:
         }
         header(d, h);
         put(p, d);
+    }
+
+    static void putU64(std::vector<uint8_t>& d, size_t at, uint64_t v) {
+        wire::putU32(d.data() + at, static_cast<uint32_t>(v));
+        wire::putU32(d.data() + at + 4, static_cast<uint32_t>(v >> 32));
+    }
+
+    void sendTimeSync(Peer& p, const std::vector<uint8_t>& d) {
+        wire::Header h;
+        h.port = kTimeSyncPort;
+        h.messageId = p.nextId++;
+        std::vector<uint8_t> f(d);
+        header(f, h);
+        put(p, f);
+    }
+
+    // A follower asking to be measured, the way the acting reference's
+    // calibration works (timesync.cpp): a request carrying a calibration
+    // interval, then an answer to the reference's latest request, stamped
+    // with send times so its endCalibration() has exchanges to report.
+    void calibrateFollower(Peer& p) {
+        uint8_t every = in_.u8();  // the calibration interval, in seconds (0: none)
+        uint64_t now = net_.node(p.node).clockUs(net_.now());
+        // type | round | index | t1 (8) | ... | interval (s) at 11, padded to 37.
+        std::vector<uint8_t> q(37, 0);
+        q[0] = 1;  // kRequest (TimeSync::MsgType is private)
+        putU64(q, 3, now);
+        q[11] = every;
+        sendTimeSync(p, q);
+        // The reference's latest request to us -- its calibration round --
+        // answered as a responder with send times does: our times, and the
+        // exchange's round, index and send time for its stamps.
+        Sent s;
+        bool found = false;
+        for (size_t skip = 0; !found && skip < 8 && lastSent(macOf(p), kTimeSyncPort, wire::Type::Single, s, skip);
+             ++skip) {
+            found = s.len >= 11 && s.payload[0] == 1;  // kRequest
+        }
+        if (!found) return;
+        std::vector<uint8_t> d(37, 0);
+        d[0] = 2;  // kResponse
+        d[1] = s.payload[1];  // round
+        d[2] = s.payload[2];  // index
+        for (size_t i = 0; i < 8; ++i) d[3 + i] = s.payload[3 + i];  // t1, echoed
+        putU64(d, 11, now);  // t2: received
+        putU64(d, 19, now);  // t3: sent
+        d[27] = s.payload[1];  // the round this answer's exchange belongs to
+        d[28] = s.payload[2];  // its index
+        putU64(d, 29, now);    // when it went out, as a sent report would
+        sendTimeSync(p, d);
+    }
+
+    // A stream receiver: accepts the target's latest offer to `p` (its chunks
+    // then follow), and acks the target's latest reliable frame -- a chunk once
+    // the stream is accepted, the offer while it still waits.
+    void acceptStream(Peer& p, bool inProcedure) {
+        Sent s;
+        bool found = false;
+        for (size_t skip = 0; !found && skip < 8 && lastSent(macOf(p), kStreamPort, wire::Type::Single, s, skip);
+             ++skip) {
+            found = s.len >= 5 && s.payload[0] == 1;  // kOffer (Streams::MsgType is private)
+        }
+        if (found) {
+            uint32_t id = wire::getU32(s.payload + 1);
+            std::vector<uint8_t> f;
+            f.push_back(2);  // kAccept
+            for (int i = 0; i < 4; ++i) f.push_back(static_cast<uint8_t>(id >> (8 * i)));
+            wire::Header h;
+            h.port = kStreamPort;
+            h.messageId = p.nextId++;
+            header(f, h);
+            put(p, f);
+            if (!inProcedure) step(2);  // the target accepts; its pump puts the chunks out
+        }
+        ack(p);
     }
 
     // An answer to the target's latest diagnostics request to `p`: a Pong, a

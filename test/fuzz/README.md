@@ -13,6 +13,8 @@ The target is one simulated node (`test/sim.h`) running the engine with discover
 - answers to the target's latest challenge, with a chosen epoch, sequence and capabilities (or a bad tag, or no capabilities);
 - acks of the target's latest reliable message, any status, missing-fragment lists, credit byte, bound or unbound tags;
 - time sync responses to the target's latest request, with times near the request's or anywhere, and calibration reports;
+- a calibration round: a request asking the target (the acting reference) to measure this peer, with a chosen interval, then stamped responses to the target's round requests, so its calibration ends with something to report;
+- a stream the target offers accepted, then its chunks acked one by one (each op acks the target's latest reliable frame, so repeated ops walk a whole stream to its end);
 - discovery announcements with every field chosen (frame size, name, metadata, channel, move, time roles, message limit, device id);
 - replays of recent frames, unchanged or with a byte flipped, from the same or another peer;
 - "reflections": the target's own latest frame on a port, with a few bytes changed, sent back by a peer (requests become answers: stream offers, pairing, diagnostics);
