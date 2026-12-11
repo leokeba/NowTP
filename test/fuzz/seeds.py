@@ -16,8 +16,8 @@ import sys
 
 # Operation codes (Harness::op()).
 RAW, MESSAGE, WAIT, CHALLENGE, ACK, TIME, ANNOUNCE, REPLAY, REFLECT, SEND, STREAM, PAIR, REBOOT, BUSY, DISCOVER, \
-    JOINER, MEMBER, DIAGPROC, DIAGREPLY, CAL, STREAMRECV = (0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
-                                                            18, 19, 20, 21)
+    JOINER, MEMBER, DIAGPROC, DIAGREPLY, CAL, STREAMRECV, DIAGREQ = (0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+                                                                     16, 17, 18, 19, 20, 21, 22)
 # Port selectors of MESSAGE.
 APP, STREAMS, TIMESYNC, SECURITY, DIAG, DISCOVERY = range(6)
 # Mode bits.
@@ -75,6 +75,28 @@ def diagreply(peer, how, step=0, body=b"", flags=0, mhow=0):
     if how & 0x10:
         out += bytes([len(body) + 5])  # resize one byte longer than the reply is
     return out + bytes([flags, mhow])
+
+
+def diagreq(peer, how, body=b"", flags=0x01, mhow=0, session=None, attempt=None):
+    """DIAGREQ: a peer sends a diagnostics request to the target and reads the
+    answer back. how bits 0-2 pick the request (0 Ping, 1 Collect, 2 BurstRequest,
+    3 Apply; >=4 a type byte from body), 0x08 a chosen session (then u16),
+    0x10 an attempt number (then u8), 0x20 wait for BurstDone after a BurstRequest.
+    body: for BurstRequest, perStep u8 + n u8 + 2n bytes (rate, power per step);
+    for Apply, rate u8 + power u8; for type>=4, the type byte.
+    session/attempt: written when the corresponding how bit is set.
+    flags/mhow: the message() trailer (flags, how) appended after the body."""
+    out = bytes([DIAGREQ, peer, how])
+    if (how & 7) >= 4:
+        out += body[:1]  # the type byte
+        body = body[1:]
+    if session is not None:
+        out += u16(session)
+    if attempt is not None:
+        out += bytes([attempt])
+    out += body
+    out += bytes([flags, mhow])
+    return out
 
 
 def seeds():
@@ -209,6 +231,38 @@ def seeds():
     raw = bytes([RAW, 0]) + u16(8) + bytes([0xDE, 0xAD, 0xBE, 0xEF, 0, 0, 0, 0])
     s["diag_deep"] = bytes([0, 0]) + diagproc(0, 0x34, bytes([1])) + \
         raw + ann + ann + ann2 + wait(2000)
+    # Inbound diagnostics: a peer runs the protocol against the target.
+    # Ping with attempt>0: the target lowers the reply power (187-188).
+    s["diag_inbound_ping"] = bytes([0, 0]) + diagreq(0, 0x10, attempt=2) + wait(50)
+    # Collect: burst frames feed the counter, then Collect reads them back.
+    s["diag_inbound_collect"] = bytes([0, 0]) + \
+        b"".join(message(0, DIAG, bytes([1, 7, 0, st, 0])) for st in range(3)) + wait(5) + \
+        diagreq(0, 0x09, session=7) + wait(5) + \
+        diagreq(0, 0x09, session=9) + wait(50)
+    # Apply then Ping: the peer rate changes, so the Ping reply reports it (193, 305-317).
+    s["diag_inbound_apply"] = bytes([0x80, 0]) + \
+        diagreq(0, 0x0B, body=bytes([2, 60]), session=1) + wait(5) + \
+        diagreq(0, 0x00) + wait(50)
+    # BurstRequest with unusable rates (LR without Long Range, invalid): tick skips (353-354).
+    s["diag_inbound_burst"] = bytes([0, 0]) + \
+        diagreq(0, 0x2A, body=bytes([2, 3, 21, 40, 200, 40, 1, 40]), session=5) + wait(300)
+    # A busy target (its own procedure running): BurstRequest and Apply get busy acks (274-276).
+    s["diag_inbound_busy"] = bytes([0x80, 0]) + \
+        diagproc(0, 0x21, bytes([0, 0, 16, 0])) + \
+        diagreq(0, 0x0A, body=bytes([2, 1, 1, 40]), session=3) + bytes([1, 0]) * 3 + \
+        diagreq(0, 0x0B, body=bytes([2, 60]), session=4) + bytes([1, 0]) * 3 + \
+        diagreply(0, 0x02, body=bytes([0, 1])) * 45
+    # Wrong session: a second BurstRequest finishes the first (finishBurst path).
+    s["diag_inbound_session"] = bytes([0, 0]) + \
+        diagreq(0, 0x0A, body=bytes([2, 2, 1, 40, 1, 40]), session=0x11) + wait(3) + \
+        diagreq(0, 0x0A, body=bytes([2, 2, 1, 40, 1, 40]), session=0x22) + wait(300)
+    # Queue full: fill the tx queue (busyReplies holds the frames), then a
+    # BurstRequest whose acknowledgement cannot be sent (restore on send failure).
+    s["diag_inbound_queuefull"] = bytes([0, 0]) + \
+        bytes([BUSY, 0, 7]) + \
+        b"".join(bytes([SEND, 0]) + u16(4) + bytes([0]) for _ in range(4)) + \
+        b"".join(bytes([SEND, 0]) + u16(4) + bytes([8]) for _ in range(4)) + \
+        diagreq(0, 0x0A, body=bytes([2, 2, 1, 40, 1, 40]), session=6) + wait(400)
     return s
 
 
