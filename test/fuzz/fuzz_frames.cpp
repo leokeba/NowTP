@@ -6,11 +6,12 @@
 // four fake peers: raw frames, messages they build (fragmented, sealed with
 // the installation key or not, with chosen epochs and sequence numbers),
 // answers to the target's challenges, acks for its messages, time sync
-// responses, announcements, answers to the target's diagnostics requests,
-// replays, a calibration round answered as the follower that asked for it,
-// a stream accepted and its chunks acked, and the target's own actions
-// (sending, streaming, a pairing window, a blocking diagnostics procedure)
-// in between.
+// responses, announcements, answers to the target's diagnostics requests, a
+// peer running the diagnostics protocol against the target (a request, then
+// its answer read back and a busy one retried), replays, a calibration round
+// answered as the follower that asked for it, a stream accepted and its
+// chunks acked, and the target's own actions (sending, streaming, a pairing
+// window, a blocking diagnostics procedure) in between.
 //
 // Beyond ASan and UBSan, the simulator aborts on a frame larger than its
 // destination takes, or on a second frame in flight; and with a heap limit,
@@ -191,6 +192,7 @@ struct Peer {
     uint32_t epoch;
     uint32_t seq = 0;
     uint16_t nextId;
+    uint16_t diagSession = 0;  // the session its next diagnostics request carries
     // Its X25519 key pair and nonce, for pairing.
     uint8_t priv[32], pub[32], nonce[16];
 };
@@ -343,13 +345,14 @@ private:
                 "fuzz_frames: %u ms, frames in %u invalid %u, messages in %u dropped %u refused %u auth-rejected %u, "
                 "reassembly refused %u | security: challenges %u answered %u verified %u replays %u forgeries %u | "
                 "peers %zu | time: synced %d reference %d rounds %u | streams in %zu out %zu | key %d, pairing %s, "
-                "diag procs %zu\n",
+                "diag procs %zu, answered %zu\n",
                 elapsed(), static_cast<unsigned>(st.framesReceived), static_cast<unsigned>(st.framesInvalid),
                 static_cast<unsigned>(st.messagesReceived), static_cast<unsigned>(st.messagesDropped),
                 static_cast<unsigned>(st.messagesRefused), static_cast<unsigned>(st.authRejected),
                 static_cast<unsigned>(st.reassemblyRefused), c.challengesSent, c.challengesAnswered, c.epochsVerified,
                 c.replaysRejected, c.forgeriesRejected, disc_->peers().size(), t.synced, t.isReference, t.rounds,
-                streams_->incoming(), streams_->outgoing(), sec_->enabled(), toString(pairing_), diagProcedures_);
+                streams_->incoming(), streams_->outgoing(), sec_->enabled(), toString(pairing_), diagProcedures_,
+                diagAnswered_);
     }
 
     Engine& engine() { return net_.engine(target_); }
@@ -497,6 +500,21 @@ private:
         return false;
     }
 
+    // The target's latest diagnostics frame of `type` and `session` to `dst`
+    // (Diagnostics' type and session are the first payload bytes; the log
+    // holds the target's frames even though its peers never see them).
+    bool lastDiagType(const Mac& dst, uint8_t type, uint16_t session, Sent& out, size_t limit = 8) const {
+        Sent s;
+        for (size_t skip = 0; skip < limit && lastSent(dst, kDiagnosticsPort, wire::Type::Single, s, skip); ++skip) {
+            if (s.len >= 3 && s.payload[0] == type &&
+                static_cast<uint16_t>(s.payload[1] | (s.payload[2] << 8)) == session) {
+                out = s;
+                return true;
+            }
+        }
+        return false;
+    }
+
     // The epoch and sequence the target sealed its message `id` to `dst` with, if logged.
     bool bindOf(const Mac& dst, uint16_t id, uint8_t* bind) const {
         std::vector<uint8_t> tail;  // the message's stream, from its last fragment back
@@ -537,7 +555,7 @@ private:
     void op(bool inProcedure) {
         uint8_t code = in_.u8();
         Peer& p = peer(in_.u8());
-        switch (code % 22) {
+        switch (code % 23) {
             case 0: {  // a raw frame
                 put(p, in_.bytes(in_.u16() % (wire::kMaxFrameSize + 1)));
                 break;
@@ -691,6 +709,9 @@ private:
                 break;
             case 21:
                 acceptStream(p, inProcedure);
+                break;
+            case 22:
+                diagRequest(p);
                 break;
         }
     }
@@ -967,6 +988,76 @@ private:
         message(p, kDiagnosticsPort, d);
     }
 
+    // A peer running the protocol against the target: one of the four inbound
+    // requests (Ping, Collect, BurstRequest, Apply) on the diagnostics port,
+    // then the target's answer read back -- Pong, Report, BurstAck, ApplyAck
+    // -- and, of a burst the target accepted, its BurstDone. A busy BurstAck
+    // sends the request out again, as measure() retries it. The input picks
+    // the request, the session, the attempt and the body, so a seed runs the
+    // responder's paths: an answer at lowered power (attempt above 0), a
+    // burst at rates the target's radio cannot send, and a second request
+    // while the first one's burst still runs (the target finishes that one
+    // before starting the new).
+    void diagRequest(Peer& p) {
+        uint8_t how = in_.u8();
+        // Diagnostics::MsgType is private: 8 Ping, 2 Collect, 4 BurstRequest,
+        // 6 Apply. Bits 0-2 pick among them; 4 and above a type byte of the
+        // input's (which the target answers with silence unless it matches).
+        static const uint8_t kRequests[4] = {8, 2, 4, 6};
+        uint8_t type = (how & 7) >= 4 ? in_.u8() : kRequests[how & 3];
+        uint16_t session = (how & 0x08) ? in_.u16() : static_cast<uint16_t>(++p.diagSession);
+        uint8_t attempt = (how & 0x10) ? in_.u8() : 0;  // the target answers retries at lowered power
+        std::vector<uint8_t> d;
+        d.push_back(type);
+        d.push_back(static_cast<uint8_t>(session));
+        d.push_back(static_cast<uint8_t>(session >> 8));
+        d.push_back(attempt);
+        if (type == 4) {  // BurstRequest: frames per step, steps, then the step table
+            uint8_t perStep = in_.u8();
+            uint8_t n = in_.u8();
+            d.push_back(perStep);
+            d.push_back(n);
+            for (uint8_t i = 0; i < n; ++i) {
+                d.push_back(in_.u8());  // rate
+                d.push_back(in_.u8());  // power, quarter-dBm units
+            }
+        } else if (type == 6) {  // Apply: rate and power
+            d.push_back(in_.u8());
+            d.push_back(in_.u8());
+        }
+        message(p, kDiagnosticsPort, d);
+        // The target processes the request when it arrives and answers at once;
+        // its answer is logged when the target sends it.
+        step(3);
+        if ((how & 7) >= 4) return;  // any type: the target may stay silent
+        // The answer each request calls for: 9 Pong, 3 Report, 5 BurstAck,
+        // 7 ApplyAck, carrying the request's session.
+        static const uint8_t kAnswers[4] = {9, 3, 5, 7};
+        Sent s;
+        bool acked = false, busy = false;
+        for (int tries = 0; tries <= 2; ++tries) {
+            if (!lastDiagType(macOf(p), kAnswers[how & 3], session, s)) break;  // refused or lost
+            acked = true;
+            ++diagAnswered_;
+            busy = type == 4 && s.len >= 6 && (s.payload[5] & 1);
+            if (!busy) break;
+            message(p, kDiagnosticsPort, d);  // a busy peer: try again, as measure() does
+            step(10);
+        }
+        // A burst the target accepted runs for a few ms per frame: wait for its
+        // BurstDone (which carries the session) when the input asks, so the
+        // seed's next request lands after it instead of during it.
+        if (!acked || busy || type != 4 || !(how & 0x20)) return;
+        for (uint32_t waited = 0; waited < 400; waited += 10) {
+            Sent done;
+            if (lastDiagType(macOf(p), 10, session, done)) {  // BurstDone carries the session
+                ++diagAnswered_;
+                return;
+            }
+            step(10);
+        }
+    }
+
     // A discovery announcement from `p`, with fields the input picks.
     void announce(Peer& p) {
         std::vector<uint8_t> a;
@@ -1129,7 +1220,7 @@ private:
     uint32_t rng_ = 12345;
     bool withKey_ = false;
     Status pairing_ = Status::InvalidState;  // the last pairing procedure's outcome
-    size_t procedures_ = 0, pairingMessages_ = 0, diagProcedures_ = 0;
+    size_t procedures_ = 0, pairingMessages_ = 0, diagProcedures_ = 0, diagAnswered_ = 0;
     std::vector<Peer> peers_;
     std::vector<std::pair<size_t, std::vector<uint8_t>>> history_;
     std::unique_ptr<FrameSizes> sizes_;
