@@ -21,7 +21,7 @@ RAW, MESSAGE, WAIT, CHALLENGE, ACK, TIME, ANNOUNCE, REPLAY, REFLECT, SEND, STREA
 # Port selectors of MESSAGE.
 APP, STREAMS, TIMESYNC, SECURITY, DIAG, DISCOVERY = range(6)
 # Mode bits.
-KEY, OPTIONAL_AUTH, CANDIDATE, REFERENCE, HEAP_LIMIT, WIDE = 0x01, 0x02, 0x04, 0x08, 0x10, 0x20
+KEY, OPTIONAL_AUTH, CANDIDATE, REFERENCE, HEAP_LIMIT, WIDE, LONGRANGE = 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40
 
 
 def u16(v):
@@ -191,6 +191,16 @@ def seeds():
     # diagnose() reports DoesNotHearUs for both sides.
     blank = diagreply(0, 0x20)  # auto, no body
     s["diag_blank"] = bytes([0, 0]) + diagproc(0, 0x02, bytes([0])) + (blank * 2 + done) * 14 + wait(500)
+    # The target's radio has Long Range (mode bit), and the peer's Report
+    # receives every rate but the two long-range steps -- the ladder with
+    # Long Range on has 16 steps, B1M through MCS7 then LR500K and LR250K:
+    # the long-range steps come back empty, so diagnose() reports
+    # LongRangeUnavailable. The Report body: 16 steps, the first 14 received
+    # (100 clamps to the frames per step), the two long-range ones not.
+    lronly = bytes([16]) + bytes([100, 199]) * 14 + bytes([0, 0]) * 2
+    lr_auto = diagreply(0, 0x20, body=lronly)  # follows whatever request the target made
+    lr_tail = (lr_auto * 2 + done + probe[0] + probe[1] + probe[2] + probe[3]) * 8
+    s["diag_longrange"] = bytes([LONGRANGE, 0]) + diagproc(0, 0x02, bytes([0])) + lr_tail + wait(500)
     # deep discovery: while the channels are scanned, one peer sends foreign
     # (non-NowTP) traffic and the peers announce; the last announcement (from
     # another channel, 250-byte frames only) is the one the report sees.

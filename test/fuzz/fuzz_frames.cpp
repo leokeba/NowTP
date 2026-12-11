@@ -200,6 +200,7 @@ public:
         TimeRole role = roles[(mode >> 2) & 3];
         bool heapLimit = (mode & 0x10) != 0;
         uint16_t localMax = (mode & 0x20) ? 1470 : 250;
+        bool longRange = (mode & 0x40) != 0;
 
         Config cfg;
         cfg.maxMessageSize = (limits & 1) ? 2048 : 16 * 1024;
@@ -227,6 +228,7 @@ public:
         net_.sparse = true;
 
         sim::Node& node = net_.node(target_);
+        node.radio.lr = longRange;  // the target's radio supports the Long Range rates
         sizes_.reset(new FrameSizes(250, localMax, true));
         node.link.sizeFor = [this](const Mac& dst) { return sizes_->sizeFor(dst); };
 

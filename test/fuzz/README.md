@@ -4,7 +4,7 @@ libFuzzer harnesses, under ASan and UBSan, for what a radio neighbour controls.
 
 | Harness | Input | Checks |
 |---|---|---|
-| `fuzz_frames` | two configuration bytes (installation key, authentication required, time role, heap limit, 250/1470-byte frames, remote tuning; reassembly and duplicate limits), then up to 256 operations by four fake peers (three that hear the target, one that doesn't) | sanitizers; the simulator's checks (no frame larger than its destination takes, one frame in flight); with the heap limit on, no operator new of NowTP's past it |
+| `fuzz_frames` | two configuration bytes (installation key, authentication required, time role, heap limit, 250/1470-byte frames, remote tuning, long-range radio; reassembly and duplicate limits), then up to 256 operations by four fake peers (three that hear the target, one that doesn't) | sanitizers; the simulator's checks (no frame larger than its destination takes, one frame in flight); with the heap limit on, no operator new of NowTP's past it |
 
 The target is one simulated node (`test/sim.h`) running the engine with discovery, security, time sync, streams, diagnostics and an application port that sometimes refuses a message or takes its buffer. The operations (`Harness::op()` in `fuzz_frames.cpp`):
 
