@@ -157,9 +157,22 @@ public:
         n_--;
         return *p_++;
     }
-    uint16_t u16() { return static_cast<uint16_t>(u8() | (u8() << 8)); }
-    uint32_t u32() { return u16() | (static_cast<uint32_t>(u16()) << 16); }
-    uint64_t u64() { return u32() | (static_cast<uint64_t>(u32()) << 32); }
+    // The reads are sequenced: which operand of `a | (b << 8)` is evaluated
+    // first is unspecified, and GCC takes them right to left -- one build of
+    // the harness read every little-endian value backwards (seeds.py writes
+    // them low byte first), so the inputs decoded as noise.
+    uint16_t u16() {
+        uint8_t lo = u8(), hi = u8();
+        return static_cast<uint16_t>(lo | (hi << 8));
+    }
+    uint32_t u32() {
+        uint16_t lo = u16(), hi = u16();
+        return static_cast<uint32_t>(lo) | (static_cast<uint32_t>(hi) << 16);
+    }
+    uint64_t u64() {
+        uint32_t lo = u32(), hi = u32();
+        return static_cast<uint64_t>(lo) | (static_cast<uint64_t>(hi) << 32);
+    }
     std::vector<uint8_t> bytes(size_t n) {
         if (n > n_) n = n_;
         std::vector<uint8_t> v(p_, p_ + n);
