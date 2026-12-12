@@ -344,15 +344,15 @@ private:
         fprintf(stderr,
                 "fuzz_frames: %u ms, frames in %u invalid %u, messages in %u dropped %u refused %u auth-rejected %u, "
                 "reassembly refused %u | security: challenges %u answered %u verified %u replays %u forgeries %u | "
-                "peers %zu | time: synced %d reference %d rounds %u | streams in %zu out %zu | key %d, pairing %s, "
-                "diag procs %zu, answered %zu\n",
+                "peers %zu | time: synced %d reference %d rounds %u | streams in %zu out %zu progress %zu | key %d, "
+                "pairing %s, diag procs %zu, answered %zu\n",
                 elapsed(), static_cast<unsigned>(st.framesReceived), static_cast<unsigned>(st.framesInvalid),
                 static_cast<unsigned>(st.messagesReceived), static_cast<unsigned>(st.messagesDropped),
                 static_cast<unsigned>(st.messagesRefused), static_cast<unsigned>(st.authRejected),
                 static_cast<unsigned>(st.reassemblyRefused), c.challengesSent, c.challengesAnswered, c.epochsVerified,
                 c.replaysRejected, c.forgeriesRejected, disc_->peers().size(), t.synced, t.isReference, t.rounds,
-                streams_->incoming(), streams_->outgoing(), sec_->enabled(), toString(pairing_), diagProcedures_,
-                diagAnswered_);
+                streams_->incoming(), streams_->outgoing(), streamProgress_, sec_->enabled(), toString(pairing_),
+                diagProcedures_, diagAnswered_);
     }
 
     Engine& engine() { return net_.engine(target_); }
@@ -604,8 +604,15 @@ private:
                 uint32_t size = in_.u16();
                 StreamOptions so;
                 so.chunkSize = 1 + in_.u16() % 4096;
-                so.window = static_cast<uint8_t>(in_.u8() % 5);
+                uint8_t w = in_.u8();
+                so.window = static_cast<uint8_t>(w % 5);
                 so.header = in_.bytes(in_.u8() % 220);
+                if (w & 0x08) {  // one bit of the window byte: the stream reports its progress
+                    so.progress = [this](uint32_t, uint32_t) {
+                        testing::HeapExempt own;  // runs inside NowTP's chunkDone, as the other callbacks
+                        ++streamProgress_;
+                    };
+                }
                 // Streams::send() is the application's call and takes its memory
                 // (operator new) in the application's task; what follows on the
                 // network is counted.
@@ -1220,7 +1227,7 @@ private:
     uint32_t rng_ = 12345;
     bool withKey_ = false;
     Status pairing_ = Status::InvalidState;  // the last pairing procedure's outcome
-    size_t procedures_ = 0, pairingMessages_ = 0, diagProcedures_ = 0, diagAnswered_ = 0;
+    size_t procedures_ = 0, pairingMessages_ = 0, diagProcedures_ = 0, diagAnswered_ = 0, streamProgress_ = 0;
     std::vector<Peer> peers_;
     std::vector<std::pair<size_t, std::vector<uint8_t>>> history_;
     std::unique_ptr<FrameSizes> sizes_;

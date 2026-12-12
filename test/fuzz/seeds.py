@@ -145,8 +145,9 @@ def seeds():
     # A stream the target offers, accepted, and its chunks acked: the accept op
     # acks the target's latest reliable frame (a chunk once the chunks are out,
     # the offer while it waits), so repeated ops walk the stream to its end
-    # frame, which gets acked too.
-    s["streamack"] = bytes([0, 0]) + bytes([STREAM, 0]) + u16(300) + u16(150) + bytes([2, 0]) + wait(20) + \
+    # frame, which gets acked too. The window byte's 0x08 bit asks for the
+    # stream's progress, so the acks of its two chunks run the progress callback.
+    s["streamack"] = bytes([0, 0]) + bytes([STREAM, 0]) + u16(300) + u16(150) + bytes([12, 0]) + wait(20) + \
         bytes([STREAMRECV, 0, 0x00]) + u16(0) + bytes([0, 0]) + wait(20) + \
         bytes([ACK, 0, 0x00]) + u16(0) + bytes([1, 0]) + wait(20) + \
         bytes([ACK, 0, 0x00]) + u16(0) + bytes([0, 0]) + wait(20) + wait(20)
