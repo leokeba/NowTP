@@ -510,6 +510,44 @@ TEST(timesync_skips_a_candidate_that_never_acks) {
     CHECK(rig.ts[c]->synced());
 }
 
+TEST(timesync_drops_a_reference_that_turns_one_way) {
+    // A configured reference that is healthy, then its link turns one-way (its
+    // frames still arrive, but it stops answering a unicast, as a
+    // poor-receiving radio does). The followers drop it after a few failed
+    // rounds and elect the next candidate, keeping the network time it served.
+    TimeRig rig;
+    size_t a = rig.add(TimeRole::Reference, 6000000000ull, 0), b = rig.add(TimeRole::Candidate, 1000ull, 20e-6),
+           c = rig.add(TimeRole::Candidate, 2000ull, -20e-6);
+    bool oneWay = false;
+    rig.net.linkModel = [&](size_t, size_t to, PhyRate, float) { return oneWay && to == a ? 1.0 : 0.0; };
+    rig.start();
+    CHECK(rig.net.runUntil([&] { return rig.allSynced(); }, 20000));
+    CHECK(rig.ts[b]->status().reference == rig.net.mac(a));
+    CHECK(absValue(rig.error(b, a)) < kHopUs);
+    // The reference's link turns one-way: its announcements still arrive, but
+    // it no longer answers a unicast.
+    oneWay = true;
+    // b drops a after a few failed rounds and takes over. The network time
+    // stays a's clock (b carried its estimate over), so there is no step.
+    StepWatch wb{rig, b, [&] { return rig.net.node(a).clockUs(rig.net.now()); }};
+    bool took = false;
+    for (int i = 0; i < 1500 && !took; ++i) {  // up to 15 s
+        wb.run(10);
+        took = rig.ts[b]->isReference();
+    }
+    CHECK(took);  // dropped within a few rounds, not retried forever
+    CHECK(rig.net.runUntil([&] { return rig.ts[c]->synced() && rig.ts[c]->status().reference == rig.net.mac(b); }, 10000));
+    CHECK(rig.ts[b]->status().reference != rig.net.mac(a));
+    CHECK(rig.ts[c]->status().reference != rig.net.mac(a));
+    CHECK(wb.maxStep < kHopUs);    // no jump of seconds at the takeover
+    CHECK(wb.maxError < kTwoHopsUs);  // and the served time stayed a's clock
+    // It stays dropped: running on, b is the reference and c keeps its time.
+    rig.net.run(20000);
+    CHECK(rig.ts[b]->isReference());
+    CHECK(rig.ts[c]->status().reference == rig.net.mac(b));
+    CHECK(absValue(rig.error(c, a)) < kTwoHopsUs);
+}
+
 TEST(timesync_rebooted_reference_hands_over_to_a_synced_candidate) {
     TimeRig rig;
     size_t a = rig.add(TimeRole::Candidate, 6000000000ull, 0), b = rig.add(TimeRole::Candidate, 1000ull, 25e-6),
