@@ -340,6 +340,58 @@ TEST(stream_end_refused_by_a_short_heap) {
     CHECK_EQ(testing::heapUsed(), before);
 }
 
+// The QueueFull twin of stream_end_refused_by_a_short_heap: the engine's tx
+// queue is full for the destination when the last chunk is acknowledged (the
+// offer case above fills it the same way, with filler messages), so the first
+// end send is refused with QueueFull. pump() then sets a retry deadline
+// (now + kRetryMs) instead of ending the stream, tick() retries by time once
+// the queue drains, and the stream completes Ok on both sides. The retry is
+// what this case proves: gcovr must no longer list the end branch's QueueFull
+// lines (src/nowtp/stream.cpp) once it passes.
+TEST(stream_end_refused_when_the_tx_queue_is_full) {
+    Config cfg;  // a small device: two queued messages per destination
+    cfg.maxTxMessagesPerPeer = 2;
+    StreamRig rig;
+    size_t a = rig.add(cfg), b = rig.add();
+    Received& r = rig.receiver();
+    rig.st[b]->onIncoming(collectInto(r));
+    std::vector<uint8_t> data = pattern(10000, 23);
+    std::vector<uint8_t> filler(64, 9);  // the test's memory, alive for the whole case
+    Outcome f1, f2;
+    StreamOptions o;
+    o.window = 1;  // one chunk in flight: the fillers' two slots are the queue's only pressure
+    // Recorded, checked below: CHECK returns on failure, so never inside the callback.
+    bool filled = false, fill1Ok = false, fill2Ok = false;
+    o.progress = [&](uint32_t done, uint32_t total) {
+        if (!filled && done == total) {  // the last chunk is acknowledged: fill the queue before the end can go out
+            filled = true;
+            fill1Ok = rig.net.engine(a).send(rig.net.mac(b), 1, filler.data(), filler.size(), reliable(),
+                                             f1.handler(), rig.net.now()) == Status::Ok;
+            fill2Ok = rig.net.engine(a).send(rig.net.mac(b), 1, filler.data(), filler.size(), reliable(),
+                                             f2.handler(), rig.net.now()) == Status::Ok;
+        }
+    };
+    Outcome& out = rig.outcome();
+    CHECK(rig.st[a]->send(rig.net.mac(b), static_cast<uint32_t>(data.size()),
+                          [&](uint32_t offset, uint8_t* buf, size_t n) {
+                              memcpy(buf, data.data() + offset, n);
+                              return true;
+                          },
+                          out.handler(), o, rig.net.now()) == Status::Ok);
+    // The first end went out only after the fillers were refused (no listener
+    // on port 1 at b) and the queue drained; tick() retried it by time.
+    CHECK(rig.net.runUntil([&] { return out.done && r.done && f1.done && f2.done; }));
+    CHECK(filled);
+    CHECK(fill1Ok);
+    CHECK(fill2Ok);
+    CHECK(out.status == Status::Ok);  // the refused end was retried and completed
+    CHECK(r.done);
+    CHECK(r.status == Status::Ok);
+    CHECK(r.data == data);
+    CHECK_EQ(rig.st[a]->outgoing(), 0u);
+    CHECK_EQ(rig.st[b]->incoming(), 0u);
+}
+
 // An offer whose chunk is near 2^32 is refused as too large on every
 // architecture: `chunk + kDataHeader` in a 32-bit size_t (the ESP32) wrapped to
 // a small sum and accepted it.
