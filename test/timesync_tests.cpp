@@ -480,6 +480,36 @@ TEST(timesync_split_references_merge_on_the_lowest_mac) {
     CHECK(absValue(rig.error(c, a)) < kHopUs);
 }
 
+TEST(timesync_skips_a_candidate_that_never_acks) {
+    // The bench board de3c: its frames arrive, but its radio never answers a
+    // unicast (a one-way link). It has the lowest MAC, so the election follows
+    // it: every round to it fails, and the followers keep retrying it (12-21
+    // messages a minute on the bench, about 20% of channel 7's airtime). A
+    // candidate whose rounds get no answer is skipped after a few failed
+    // rounds: b, the lower MAC of the two that remain, takes over as the
+    // reference, c follows b, and nobody follows a.
+    TimeRig rig;
+    size_t a = rig.add(TimeRole::Candidate, 4000000000ull, 0), b = rig.add(TimeRole::Candidate, 1000ull, 15e-6),
+           c = rig.add(TimeRole::Candidate, 2000ull, -15e-6);
+    // One-way: frames to a are lost (its radio receives poorly); everything
+    // from a reaches everyone.
+    rig.net.linkModel = [a](size_t, size_t to, PhyRate, float) { return to == a ? 1.0 : 0.0; };
+    rig.start();
+    // b follows a at first (the lowest MAC): its rounds never answer, so after
+    // a few failed rounds b drops a and takes over.
+    CHECK(rig.net.runUntil([&] { return rig.ts[b]->isReference(); }, 40000));
+    CHECK(rig.net.runUntil([&] { return rig.ts[c]->synced(); }, 10000));
+    CHECK(rig.ts[c]->status().reference == rig.net.mac(b));
+    CHECK(rig.ts[b]->status().reference != rig.net.mac(a));
+    CHECK(rig.ts[c]->status().reference != rig.net.mac(a));
+    CHECK(absValue(rig.error(c, b)) < kHopUs);
+    // Never back to a: running on, the reference stays b.
+    rig.net.run(30000);
+    CHECK(rig.ts[b]->isReference());
+    CHECK(rig.ts[c]->status().reference == rig.net.mac(b));
+    CHECK(rig.ts[c]->synced());
+}
+
 TEST(timesync_rebooted_reference_hands_over_to_a_synced_candidate) {
     TimeRig rig;
     size_t a = rig.add(TimeRole::Candidate, 6000000000ull, 0), b = rig.add(TimeRole::Candidate, 1000ull, 25e-6),
@@ -745,8 +775,7 @@ TEST(timesync_the_offers_table_keeps_the_candidates_in_line) {
 
 TEST(timesync_an_acting_offer_is_never_the_offers_table_victim) {
     // The table is full and a new offer arrives: the acting reference in it
-    // is never evicted, even though its MAC is the largest of all. The
-    // follower keeps following it instead of taking over on its own.
+    // is never evicted, even though its MAC is the largest of all.
     TimeRig rig;
     size_t me = rig.add(TimeRole::Candidate, 1234ull, 0);
     rig.start();
@@ -768,9 +797,11 @@ TEST(timesync_an_acting_offer_is_never_the_offers_table_victim) {
     // not the acting one.
     found(deviceMac(0x21), true, true);
     CHECK(rig.ts[me]->status().reference == r);
-    rig.net.run(11 * 5000);  // well past its own takeover deadline
-    CHECK(!rig.ts[me]->isReference());
-    CHECK(rig.ts[me]->status().reference == r);
+    // r is not on the network: its rounds never answer. After a few failed
+    // rounds it is skipped and dropped, and me — a candidate — takes over.
+    // The eight candidates ahead of it (seven lower MACs and the synchronized
+    // 0x21) hold the takeover to nine delays, 45 s.
+    CHECK(rig.net.runUntil([&] { return rig.ts[me]->isReference(); }, 60000));
 }
 
 TEST(timesync_elects_and_synchronizes_over_beacons) {

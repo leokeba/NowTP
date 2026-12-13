@@ -33,6 +33,7 @@ constexpr int32_t kMaxBiasUs = 2000;             // implied biases beyond are di
 constexpr uint8_t kMinCalibrations = 3;          // measurements before the first correction
 constexpr int32_t kMaxBiasStepUs = 10;           // later corrections move by at most this much
 constexpr uint32_t kLinkRetryMs = 30000;         // a carrier whose round got no answer is passed over this long
+constexpr uint8_t kMaxRefFailRounds = 3;         // consecutive rounds with no answer: the reference is dropped and skipped in the election
 constexpr uint32_t kBeaconRetryMs = 100;         // a beacon the carrier couldn't take
 constexpr size_t kOfferSize = 4;                 // type | version | flags | reserved
 constexpr uint8_t kOfferVersion = 1;
@@ -374,7 +375,7 @@ void TimeSync::setOffer(size_t link, const Mac& mac, bool acting, bool candidate
             o.beaconVia = static_cast<uint8_t>(o.beaconVia & ~bit);
         }
     } else {
-        Offer o = {mac, acting, candidate, synced, bit, static_cast<uint8_t>(beacon ? bit : 0), now};
+        Offer o = {mac, acting, candidate, synced, bit, static_cast<uint8_t>(beacon ? bit : 0), now, 0, false};
         if (offers_.size() < kMaxOffers) {
             offers_.push_back(o);
         } else {
@@ -443,11 +444,12 @@ void TimeSync::setInterval(uint32_t ms) {
 }
 
 // The acting reference a follower takes: one configured as the reference
-// before an acting candidate, then the lowest MAC.
+// before an acting candidate, then the lowest MAC. One whose rounds got no
+// answer (a one-way link that never acks) is skipped.
 const TimeSync::Offer* TimeSync::bestActing() const {
     const Offer* best = nullptr;
     for (const Offer& o : offers_) {
-        if (!o.acting) continue;
+        if (!o.acting || o.skipped) continue;
         if (!best || (best->candidate && !o.candidate) ||
             (best->candidate == o.candidate && lessMac(o.mac, best->mac))) {
             best = &o;
@@ -496,7 +498,7 @@ void TimeSync::evaluate(uint32_t now) {
             if (role_ == TimeRole::Candidate && running_) {
                 uint32_t ahead = 0;
                 for (const Offer& o : offers_) {
-                    if (o.candidate && aheadOfUs(o)) ahead++;
+                    if (o.candidate && !o.skipped && aheadOfUs(o)) ahead++;
                 }
                 if (reached(now, vacantSince_ + config_.takeoverAfterMs * (ahead + 1))) act(true, now);
             }
@@ -886,6 +888,19 @@ bool queueTimes(uint64_t t1, uint64_t t2, uint64_t t3, uint64_t t4, int64_t& rtt
 
 }  // namespace
 
+// A round with no answer counts against the reference we follow: after a few
+// of them it is dropped and skipped in the election. A one-way link never
+// answers, and retrying it burns airtime (20% of the channel on the bench).
+// The skip lasts until the offer leaves (withdrawn, lost or expired): a peer
+// that comes back offers afresh, and is elected again.
+void TimeSync::failRef() {
+    for (Offer& o : offers_) {
+        if (o.mac != ref_) continue;
+        if (++o.failedRounds >= kMaxRefFailRounds) o.skipped = true;
+        return;
+    }
+}
+
 void TimeSync::endRound(uint32_t now) {
     roundActive_ = false;
     // Queue-time round trips: queueing only ever adds to them, so the fastest
@@ -905,11 +920,15 @@ void TimeSync::endRound(uint32_t now) {
         if (!acting_) {
             link.failed = true;
             link.retryAtMs = now + kLinkRetryMs;
+            failRef();
         }
         nextRoundAt_ = now + kFastIntervalMs;
         return;
     }
     link.failed = false;
+    for (Offer& o : offers_) {
+        if (o.mac == ref_) o.failedRounds = 0;  // it answers: the count starts over
+    }
     int64_t offsets[kMaxExchanges];
     uint64_t base = 0;
     int64_t sumLocal = 0;

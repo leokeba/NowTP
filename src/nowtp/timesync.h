@@ -298,6 +298,8 @@ private:
         uint8_t via;        ///< Links it was heard on (bits).
         uint8_t beaconVia;  ///< Of those, the ones heard through beacons, which expire.
         uint32_t heardMs;   ///< Its last beacon.
+        uint8_t failedRounds;  ///< Consecutive rounds with no answer from it.
+        bool skipped;          ///< Failed enough rounds (a one-way link): out of the election until its offer leaves.
     };
     /// What other tasks read: the estimate, published whole.
     struct Shared {
@@ -326,6 +328,7 @@ private:
     void handle(size_t link, const Mac& from, const uint8_t* d, size_t len, uint64_t rxUs);
     void evaluate(uint32_t now);
     const Offer* bestActing() const;
+    void failRef();
     bool aheadOfUs(const Offer& o) const;
     void act(bool acting, uint32_t now);
     void publish();
