@@ -34,6 +34,7 @@ constexpr uint8_t kMinCalibrations = 3;          // measurements before the firs
 constexpr int32_t kMaxBiasStepUs = 10;           // later corrections move by at most this much
 constexpr uint32_t kLinkRetryMs = 30000;         // a carrier whose round got no answer is passed over this long
 constexpr uint8_t kMaxRefFailRounds = 3;         // consecutive rounds with no answer: the reference is dropped and skipped in the election
+constexpr uint32_t kRefSkipMs = 600000;          // that long: then it is tried again (it may answer by then)
 constexpr uint32_t kBeaconRetryMs = 100;         // a beacon the carrier couldn't take
 constexpr size_t kOfferSize = 4;                 // type | version | flags | reserved
 constexpr uint8_t kOfferVersion = 1;
@@ -375,7 +376,7 @@ void TimeSync::setOffer(size_t link, const Mac& mac, bool acting, bool candidate
             o.beaconVia = static_cast<uint8_t>(o.beaconVia & ~bit);
         }
     } else {
-        Offer o = {mac, acting, candidate, synced, bit, static_cast<uint8_t>(beacon ? bit : 0), now, 0, false};
+        Offer o = {mac, acting, candidate, synced, bit, static_cast<uint8_t>(beacon ? bit : 0), now, 0, false, 0};
         if (offers_.size() < kMaxOffers) {
             offers_.push_back(o);
         } else {
@@ -477,6 +478,12 @@ void TimeSync::evaluate(uint32_t now) {
         act(false, now);
         if (!haveRef_ || ref_ != explicit_) switchTo(explicit_, now);
     } else {
+        for (Offer& o : offers_) {
+            if (o.skipped && reached(now, o.skipUntilMs)) {
+                o.skipped = false;  // tried again: a few more failed rounds skip it again
+                o.failedRounds = 0;
+            }
+        }
         const Offer* best = bestActing();
         // Two references: an acting candidate gives way to a configured
         // reference, or to a candidate with a lower MAC.
@@ -891,12 +898,18 @@ bool queueTimes(uint64_t t1, uint64_t t2, uint64_t t3, uint64_t t4, int64_t& rtt
 // A round with no answer counts against the reference we follow: after a few
 // of them it is dropped and skipped in the election. A one-way link never
 // answers, and retrying it burns airtime (20% of the channel on the bench).
-// The skip lasts until the offer leaves (withdrawn, lost or expired): a peer
-// that comes back offers afresh, and is elected again.
-void TimeSync::failRef() {
+// The skip lasts kRefSkipMs, or until the offer leaves (withdrawn, lost or
+// expired; a peer that comes back offers afresh). It has to end while the
+// offer stays: a candidate that took over gives way only to a reference it
+// doesn't skip, so a reference that was only away for a while would otherwise
+// keep the network split in two time bases for good.
+void TimeSync::failRef(uint32_t now) {
     for (Offer& o : offers_) {
         if (o.mac != ref_) continue;
-        if (++o.failedRounds >= kMaxRefFailRounds) o.skipped = true;
+        if (++o.failedRounds >= kMaxRefFailRounds) {
+            o.skipped = true;
+            o.skipUntilMs = now + kRefSkipMs;
+        }
         return;
     }
 }
@@ -920,7 +933,7 @@ void TimeSync::endRound(uint32_t now) {
         if (!acting_) {
             link.failed = true;
             link.retryAtMs = now + kLinkRetryMs;
-            failRef();
+            failRef(now);
         }
         nextRoundAt_ = now + kFastIntervalMs;
         return;

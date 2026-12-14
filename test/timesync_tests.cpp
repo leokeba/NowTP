@@ -548,6 +548,35 @@ TEST(timesync_drops_a_reference_that_turns_one_way) {
     CHECK(absValue(rig.error(c, a)) < kTwoHopsUs);
 }
 
+TEST(timesync_a_skipped_reference_that_answers_again_is_followed_again) {
+    // A configured reference is one-way for a while: b drops it and takes
+    // over. Once it answers again, the skip ends (10 minutes): b gives way to
+    // it and the network has one time base again, not two for good (a would
+    // keep serving its own followers meanwhile, and a candidate gives way only
+    // to a reference it doesn't skip).
+    TimeRig rig;
+    size_t a = rig.add(TimeRole::Reference, 6000000000ull, 0), b = rig.add(TimeRole::Candidate, 1000ull, 20e-6),
+           c = rig.add(TimeRole::Candidate, 2000ull, -20e-6);
+    bool oneWay = false;
+    rig.net.linkModel = [&](size_t, size_t to, PhyRate, float) { return oneWay && to == a ? 1.0 : 0.0; };
+    rig.start();
+    CHECK(rig.net.runUntil([&] { return rig.allSynced(); }, 20000));
+    oneWay = true;
+    CHECK(rig.net.runUntil([&] { return rig.ts[b]->isReference(); }, 15000));
+    oneWay = false;  // it answers again
+    // Still skipped for a while: b stays the reference.
+    rig.net.run(60000);
+    CHECK(rig.ts[b]->isReference());
+    // The skip ends: b gives way, and both follow a.
+    CHECK(rig.net.runUntil([&] { return !rig.ts[b]->isReference() && rig.ts[b]->status().reference == rig.net.mac(a) &&
+                                        rig.ts[c]->status().reference == rig.net.mac(a); },
+                           11 * 60000));
+    // b's estimate ran on its own for ten minutes: a's rounds correct it.
+    CHECK(rig.net.runUntil([&] { return rig.allSynced() && absValue(rig.error(b, a)) < kHopUs &&
+                                        absValue(rig.error(c, a)) < kHopUs; },
+                           60000));
+}
+
 TEST(timesync_rebooted_reference_hands_over_to_a_synced_candidate) {
     TimeRig rig;
     size_t a = rig.add(TimeRole::Candidate, 6000000000ull, 0), b = rig.add(TimeRole::Candidate, 1000ull, 25e-6),
