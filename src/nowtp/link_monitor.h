@@ -19,7 +19,9 @@ namespace nowtp {
 class LinkMonitor {
 public:
     enum class Event : uint8_t {
-        OneWay,          ///< Frames to `peer` fail while its own arrive (reported once per peer).
+        OneWay,          ///< Frames to `peer` fail while its own arrive. With the fallback on,
+                         ///< only when the search proves the supply, just before PowerLowered;
+                         ///< without it, once per peer at the failures.
         FallbackStarted, ///< Trying lower powers for `peer`, first `toDbm`.
         PowerKept,       ///< `peer` got through at `fromDbm` again: it was away, power is unchanged.
         PowerLowered,    ///< Lowered from `fromDbm` to `toDbm`, which `peer` acknowledges.

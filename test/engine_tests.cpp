@@ -629,16 +629,41 @@ TEST(link_monitor_keeps_power_for_a_peer_briefly_away) {
 
 // No lower power gets through (a dead transmitter, not a sagging supply):
 // the search tries the whole ladder and gives up, back at the original power.
+// Nothing is blamed on the board's supply: the search proved nothing, so no
+// one-way warning (the card nowtp-power-search: one peer's lost frames must
+// not lower the board's power or blame its supply).
 TEST(link_monitor_restores_power_when_no_lower_one_works) {
     MonitorRig rig;
     size_t weak = rig.a;
     rig.net.linkModel = [weak](size_t from, size_t, PhyRate, float) { return from == weak ? 1.0 : 0.0; };
     rig.aTalks = true;
     CHECK(rig.net.runUntil([&] { return rig.count(LinkMonitor::Event::FallbackFailed) > 0; }, 30000));
-    CHECK_EQ(rig.count(LinkMonitor::Event::OneWay), 1u);
+    CHECK_EQ(rig.count(LinkMonitor::Event::OneWay), 0u);
     CHECK_EQ(rig.count(LinkMonitor::Event::FallbackStarted), 1u);
     CHECK_EQ(rig.count(LinkMonitor::Event::PowerLowered), 0u);
     CHECK_EQ(rig.net.node(rig.a).radio.power, 20.0f);  // the original, restored
+    CHECK(!rig.monitor->fallbackActive());
+}
+
+// A stranger's frames keep arriving but its acks never do (its RX is broken,
+// or it runs an old build that does not answer): one peer's lost frames must
+// not lower this board's power or blame the supply. The search may try, but
+// with no power acknowledging it concludes nothing: the power comes back and
+// no warning names the supply.
+TEST(link_monitor_does_not_lower_power_for_a_peer_that_never_acks) {
+    MonitorRig rig;
+    size_t broken = rig.b;
+    // Every frame from a to b is lost at any power: b never acknowledges.
+    rig.net.linkModel = [broken](size_t from, size_t to, PhyRate, float) { return from != broken && to == broken ? 1.0 : 0.0; };
+    rig.aTalks = true;  // a keeps sending, so its failures reach the monitor
+    rig.net.run(40000);  // long enough for a whole search and its aftermath
+    // The search may try, but with no power acknowledging it must not
+    // conclude: nothing is kept lowered, and no warning names this board's
+    // supply (its frames keep arriving, so the peer's receiver is the suspect,
+    // not the supply).
+    CHECK_EQ(rig.net.node(rig.a).radio.power, 20.0f);
+    CHECK_EQ(rig.count(LinkMonitor::Event::PowerLowered), 0u);
+    CHECK_EQ(rig.count(LinkMonitor::Event::OneWay), 0u);
     CHECK(!rig.monitor->fallbackActive());
 }
 

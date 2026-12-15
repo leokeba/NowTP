@@ -86,12 +86,18 @@ void LinkMonitor::sent(const Mac& peer, bool delivered, uint32_t now) {
     }
     if (++h->failures < kOneWayFailures) return;
     if (static_cast<int32_t>(now - h->lastHeardMs) > static_cast<int32_t>(kOneWayHeardMs)) return;
+    if (powerFallback_) {
+        // The search decides what these failures mean. A peer whose frames
+        // keep arriving but whose acks never do is not blamed on this board's
+        // supply until a lower power proves it: no warning here.
+        startFallback(peer, now);
+        return;
+    }
     if (!h->warned) {
         h->warned = true;
         float p = host_.txPower();
         host_.linkEvent(Event::OneWay, peer, p, p);
     }
-    if (powerFallback_) startFallback(peer, now);
 }
 
 void LinkMonitor::found(const Mac& peer, uint32_t now) {
@@ -152,6 +158,10 @@ void LinkMonitor::onFallbackPing(Status status) {
             return;
         }
         host_.setTxPower(f.ladder[f.index]);
+        // The search proved the supply: the original power fails and this
+        // lower one works. Report the one-way link with its cause, then the
+        // drop it justifies.
+        host_.linkEvent(Event::OneWay, f.peer, f.original, f.ladder[f.index]);
         host_.linkEvent(Event::PowerLowered, f.peer, f.original, host_.txPower());
         return;
     }
