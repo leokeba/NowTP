@@ -1016,6 +1016,51 @@ TEST(timesync_a_one_way_reference_is_kept_while_another_carrier_reaches_it) {
     CHECK(rig.carrier(b) == "w1");
 }
 
+TEST(timesync_a_reference_one_way_on_every_carrier_is_skipped) {
+    // When *every* carrier to the reference is one-way, the offer-level skip
+    // does fire: three consecutive unanswered rounds (kMaxRefFailRounds,
+    // timesync.cpp:911) mark the offer skipped (failRef, timesync.cpp:908),
+    // bestActing() finds no reference to follow, the node goes vacant, and as
+    // the only candidate left it takes over after the takeover delay. This is
+    // the other side of the interaction the case above covers: one silent
+    // carrier is not enough (the healthy one resets failedRounds), all of them
+    // are.
+    //
+    // Scenario: candidates a (lowest MAC, acts) and b, on a discovery carrier
+    // (the engine, as on a board) and a fake wire. b follows a; then both
+    // carriers go one-way for a: the radio drops every frame to it (linkModel)
+    // and the wire goes silent. a's own announcements still reach b over the
+    // radio, so a's offer stays heard and cannot expire or be lost -- the only
+    // way b can stop following a is the skip.
+    CarrierRig rig;
+    FakeWire& udp = rig.wire("udp", 1);
+    size_t a = rig.add(TimeRole::Candidate, 4000000000ull, 0), b = rig.add(TimeRole::Candidate, 1000ull, 15e-6);
+    rig.addRadio(a);
+    rig.addRadio(b);
+    udp.join(a, *rig.ts[a]);
+    udp.join(b, *rig.ts[b]);
+    rig.start();
+    CHECK(rig.net.runUntil([&] { return rig.ts[b]->synced(); }, 10000));
+    CHECK(rig.ts[b]->status().reference == rig.ids[a]);
+    rig.net.linkModel = [a](size_t, size_t to, PhyRate, float) { return to == a ? 1.0 : 0.0; };
+    udp.silent[a] = true;
+    // b's rounds fail -- one carrier, then the other -- and after three
+    // consecutive failures a is skipped: b finds no reference to follow, goes
+    // vacant, and as the only candidate left takes over after the takeover
+    // delay (5 s).
+    CHECK(rig.net.runUntil([&] { return rig.ts[b]->isReference(); }, 20000));
+    CHECK(rig.ts[b]->status().reference != rig.ids[a]);
+    // The skip is per follower: a's frames to b are fine and b's are dropped,
+    // so a has heard nothing new and keeps acting for itself -- two time
+    // bases, as the election comments describe.
+    CHECK(rig.ts[a]->isReference());
+    // And it stays the reference: running on, nothing brings a back (a skipped
+    // offer is only tried again after kRefSkipMs, 10 minutes).
+    rig.net.run(15000);
+    CHECK(rig.ts[b]->isReference());
+    CHECK(rig.ts[b]->status().reference != rig.ids[a]);
+}
+
 TEST(timesync_a_refused_send_retries_instead_of_failing_the_link) {
     // A carrier that refuses a send -- a status other than Ok or QueueFull,
     // e.g. LinkError because the destination is unknown -- must not hold the
