@@ -548,11 +548,11 @@ void Streams::handle(const Message& m) {
                 m.refused = true;  // another task is in its sink: the sender sends this again
                 return;
             }
-            in->lastActivity = now_;
             uint32_t offset = getU32(d + 5);
             const uint8_t* data = d + kDataHeader;
             size_t len = m.len - kDataHeader;
             if (len == 0 || len > in->chunk || offset < in->expected) return;  // duplicate
+            in->lastActivity = now_;  // only chunks this case processes keep the slot alive
             if (offset > in->expected) {
                 for (size_t i = 0; i < in->heldCount; ++i) {
                     if (in->held[i].offset == offset) return;

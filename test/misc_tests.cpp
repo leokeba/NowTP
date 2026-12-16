@@ -518,6 +518,74 @@ TEST(stream_offer_oversized_size_is_refused) {
     CHECK(r.data.empty());
 }
 
+// The size cap (e2952f7) stopped absurd offers, but an accepted stream's slot
+// survived anyway: the kData case refreshes lastActivity before its validity
+// check (stream.cpp), so empty, oversized or stale chunks — frames the
+// receiver never processes — kept the 30 s idle timeout from firing. Only
+// chunks that are actually delivered may count as activity: this stream ends
+// with Timeout at its first idle deadline, as with plain silence.
+TEST(stream_idle_timeout_ignores_invalid_chunks) {
+    StreamRig rig;
+    size_t a = rig.add(), b = rig.add();
+    Received& r = rig.receiver();
+    rig.st[b]->onIncoming(collectInto(r));
+
+    const uint32_t id = 0x51;
+    auto frameOf = [](uint16_t messageId, const std::vector<uint8_t>& payload) {
+        wire::Header h;
+        h.port = kStreamPort;
+        h.messageId = messageId;
+        std::vector<uint8_t> f(wire::kCommonHeaderSize + payload.size());
+        size_t off = wire::encodeHeader(h, f.data());
+        memcpy(f.data() + off, payload.data(), payload.size());
+        return f;
+    };
+    auto dataAt = [&](uint32_t offset, uint32_t len) {
+        std::vector<uint8_t> d(9 + len);
+        d[0] = 4;  // kData
+        wire::putU32(d.data() + 1, id);
+        wire::putU32(d.data() + 5, offset);
+        for (uint32_t i = 0; i < len; ++i) d[9 + i] = static_cast<uint8_t>(offset + i);
+        return d;
+    };
+
+    // A valid offer — chunk 64, window 1, size within the cap — is accepted,
+    // so the slot exists and lastActivity is set at accept time.
+    std::vector<uint8_t> offer(15);
+    offer[0] = 1;  // kOffer
+    wire::putU32(offer.data() + 1, id);
+    wire::putU32(offer.data() + 5, 1000);  // size: within the cap
+    wire::putU32(offer.data() + 9, 64);    // chunk: valid
+    offer[14] = 1;                         // window: valid
+    rig.net.inject(b, rig.net.mac(a), frameOf(9, offer));
+    rig.net.run(2);
+    CHECK_EQ(rig.st[b]->incoming(), 1u);  // accepted, a slot is held
+
+    // One real chunk at offset 0, so offset 0 is stale afterwards: this is
+    // the last data the stream ever receives, and the time it is timed from.
+    rig.net.inject(b, rig.net.mac(a), frameOf(10, dataAt(0, 64)));
+    rig.net.run(2);
+    CHECK_EQ(r.data.size(), 64u);
+
+    // Then only frames the kData case refuses — empty (len 0), oversized
+    // (len 100 > chunk 64) and stale (offset 0 < expected 64) — one round
+    // every 20 s, under the 30 s idle timeout, so each used to refresh
+    // lastActivity and keep the slot alive.
+    for (int round = 0; round < 3; ++round) {
+        rig.net.inject(b, rig.net.mac(a), frameOf(11 + round, dataAt(0, 0)));     // empty
+        rig.net.inject(b, rig.net.mac(a), frameOf(12 + round, dataAt(64, 100)));  // oversized
+        rig.net.inject(b, rig.net.mac(a), frameOf(13 + round, dataAt(0, 10)));    // stale
+        rig.net.run(20000);
+    }
+
+    // 60 s in: the idle deadline passed 30 s after the last real chunk, so
+    // the receiver has given up with Timeout, as with plain silence. Before
+    // the fix the stream was still there at this point.
+    CHECK(rig.net.runUntil([&] { return r.done; }, 1000));
+    CHECK(r.status == Status::Timeout);
+    CHECK_EQ(rig.st[b]->incoming(), 0u);
+}
+
 // The counterpart of the offer cap, on the sending side: send() validated
 // chunkSize against maxMessageSize but never size against the stream cap
 // (kMaxStreamSize, stream.cpp), so a local app could queue an offer any
