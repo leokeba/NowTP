@@ -518,6 +518,34 @@ TEST(stream_offer_oversized_size_is_refused) {
     CHECK(r.data.empty());
 }
 
+// The counterpart of the offer cap, on the sending side: send() validated
+// chunkSize against maxMessageSize but never size against the stream cap
+// (kMaxStreamSize, stream.cpp), so a local app could queue an offer any
+// receiver now refuses — an outgoing slot plus up to 5 offer retries spent
+// on a doomed stream. send() must refuse size > kMaxStreamSize with
+// TooLarge, and the cap is inclusive: exactly kMaxStreamSize still queues.
+TEST(stream_send_beyond_the_size_cap_is_refused) {
+    StreamRig rig;
+    size_t a = rig.add(), b = rig.add();
+    std::vector<uint8_t> data(64, 5);
+    auto reader = [&](uint32_t offset, uint8_t* buf, size_t n) {
+        memcpy(buf, data.data() + offset, n);
+        return true;
+    };
+    // kMaxStreamSize (stream.cpp) is private to the library.
+    const uint32_t kCap = 16 * 1024 * 1024;
+    CHECK(rig.st[a]->send(rig.net.mac(b), kCap + 1, reader, nullptr, StreamOptions(), rig.net.now()) ==
+          Status::TooLarge);
+    rig.net.run(10);  // time for an offer to go out, had one been queued
+    CHECK_EQ(rig.st[a]->outgoing(), 0u);  // no slot spent on a doomed stream
+    CHECK(rig.net.log.empty());           // nothing reaches the wire
+    // The cap is inclusive: exactly kMaxStreamSize is a stream the receiver
+    // would accept, so it still queues.
+    CHECK(rig.st[a]->send(rig.net.mac(b), kCap, reader, nullptr, StreamOptions(), rig.net.now()) ==
+          Status::Ok);
+    CHECK_EQ(rig.st[a]->outgoing(), 1u);
+}
+
 // The end message is a step like the chunks: it can fail (the receiver went
 // away, or stopped listening) and be retried until the sender gives up.
 TEST(stream_sender_gives_up_on_the_end) {

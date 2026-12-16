@@ -323,8 +323,8 @@ esp_timer_start_once(timer, local - esp_timer_get_time());
 
 ### Streams
 
-`sendStream()` moves data of any size, such as a firmware image, without holding it in memory:
-- **Sending.** The sender's reader is called once per chunk, in order.
+`sendStream()` moves data of any size up to the 16 MB stream cap, such as a firmware image, without holding it in memory:
+- **Sending.** The sender's reader is called once per chunk, in order. A size beyond the cap is refused at once with `TooLarge`.
 - **Receiving.** The receiving application accepts the stream in `onStream()`, based on its topic, size and a header of up to 200 bytes (a version, a hash), and provides a sink.
 - **Delivery.** Chunks (4 KB by default) travel as reliable messages, two at a time, and are written into the sink strictly in order.
 - **Checking.** A CRC-32 over the whole stream confirms the result on both sides.

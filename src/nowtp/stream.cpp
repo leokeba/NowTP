@@ -165,6 +165,7 @@ Status Streams::send(const Mac& dst, uint32_t size, StreamReader read, StreamDon
         options.window == 0) {
         return Status::InvalidArgument;
     }
+    if (size > kMaxStreamSize) return Status::TooLarge;
     if (uint64_t{options.chunkSize} + kDataHeader > engine_.config().maxMessageSize) return Status::TooLarge;
     if (out_.size() >= kMaxOutgoing) return Status::QueueFull;
 
