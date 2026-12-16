@@ -565,6 +565,13 @@ private:
     uint32_t lastChannelPoll_ = 0;
     uint8_t pendingChannel_ = 0;
     uint32_t pendingChannelSince_ = 0;
+    // The begin-time channel set deferred: the station was not connected, so
+    // it may be scanning or connecting (the driver refuses the set then). It
+    // is applied once the driver has been quiet since the last Wi-Fi event,
+    // or dropped when the network being joined fixed the channel.
+    uint8_t deferredChannel_ = 0;
+    std::atomic<uint32_t> lastWifiEventMs_{0};  // the last station Wi-Fi event (Wi-Fi task writes)
+    std::atomic<bool> joining_{false};  // the driver refused a set: stop calling it until the station's state changes
     int8_t limitQuarterDbm_ = 80;
     std::unique_ptr<MonitorHost> monitorHost_;
     std::unique_ptr<LinkMonitor> monitor_;  // after the engine: it outlives its pings

@@ -164,6 +164,17 @@ inline uint32_t nowMs() {
 }
 
 constexpr uint32_t kChannelPollMs = 250;
+// The deferred begin-time set waits this long after the last Wi-Fi event
+// before the driver is probed, and setChannel() defers a set for the same
+// window while the station is down. A join (scan and association) is silent,
+// the driver refuses esp_wifi_set_channel during it, and a set that lands
+// between attempts locks the radio to the wrong channel mid-join. The window
+// has to outlast a join: the application's join resolves in ~20 s (connect,
+// or its soft-AP fallback), and then the deferred set is dropped because the
+// network fixed the channel — so the probe only ever reaches an idle station.
+// The first guess, 5 s, probed mid-join and was refused (and could break the
+// join).
+constexpr uint32_t kChannelDeferQuietMs = 30000;
 
 // Large blocks in PSRAM (EspNowConfig::usePsram). Small ones stay internal:
 // message bookkeeping, acks, short messages, all short-lived and often used.
@@ -1149,6 +1160,11 @@ Status EspNowTransport::prepareRadio() {
         }
     }
 
+    // A fresh begin(): no deferred set and no refusal carried over from a
+    // previous session (the driver forgets the peer table on deinit too).
+    deferredChannel_ = 0;
+    joining_ = false;
+
     uint8_t channel = 0;
     wifi_second_chan_t second = WIFI_SECOND_CHAN_NONE;
     esp_wifi_get_channel(&channel, &second);
@@ -1157,13 +1173,26 @@ Status EspNowTransport::prepareRadio() {
         if (radio_.stationConnected || radio_.softApActive) {
             ESP_LOGI(kTag, "staying on channel %u, set by the %s", channel,
                      radio_.stationConnected ? "access point" : "soft-AP");
-        } else {
+        } else if (radio_.wifiStartedByNowTP) {
+            // NowTP started Wi-Fi itself: no station join is under way, the set is safe.
             err = esp_wifi_set_channel(wanted, WIFI_SECOND_CHAN_NONE);
             if (err != ESP_OK) ESP_LOGW(kTag, "esp_wifi_set_channel: %s", esp_err_to_name(err));
             esp_wifi_get_channel(&channel, &second);
+        } else {
+            // The application started Wi-Fi: the station may be scanning or
+            // connecting. The driver refuses esp_wifi_set_channel then ("STA is
+            // scanning or connecting ... cannot set channel"), and a set that
+            // lands between a scan and an association locks the radio to the
+            // wrong channel mid-join. Defer it: the channel comes from the
+            // network being joined (the access point's, when the station
+            // connects), or, on an idle station, once the driver has been
+            // quiet since the last Wi-Fi event (pollChannel()).
+            deferredChannel_ = wanted;
+            ESP_LOGI(kTag, "deferring the channel %u set: the station is not connected", wanted);
         }
     }
     radio_.channel = channel;
+    lastWifiEventMs_ = nowMs();  // events before this were missed; quiet is measured from here
 
     // The chip's power ceiling: ask for the maximum, read back, restore.
     int8_t before = 0, limit = 80;
@@ -1194,6 +1223,13 @@ void EspNowTransport::wifiEventHandler(void* arg, esp_event_base_t base, int32_t
     (void)base;
     (void)data;
     EspNowTransport* self = static_cast<EspNowTransport*>(arg);
+    bool stationEvent = id == WIFI_EVENT_STA_CONNECTED || id == WIFI_EVENT_STA_DISCONNECTED ||
+                        id == WIFI_EVENT_STA_START || id == WIFI_EVENT_STA_STOP || id == WIFI_EVENT_AP_START ||
+                        id == WIFI_EVENT_AP_STOP;
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 3, 0)
+    stationEvent = stationEvent || id == WIFI_EVENT_HOME_CHANNEL_CHANGE;
+#endif
+    if (stationEvent) self->lastWifiEventMs_.store(nowMs());  // the driver's state changed: the quiet check restarts
     // The channel the station settled on: the access point's. Scans never
     // raise these, unlike a channel merely read from the driver.
     uint8_t home = 0;
@@ -1628,8 +1664,27 @@ bool EspNowTransport::channelFixed() const {
 Status EspNowTransport::setChannel(uint8_t ch) {
     if (!started_) return Status::InvalidState;
     if (channelFixed()) return Status::InvalidState;
+    if (joining_) return Status::LinkError;  // the driver refused a set: the station is joining
+    // STA mode with the station down (channelFixed() above covers the
+    // connected and soft-AP cases): the application owns Wi-Fi and the station
+    // may be scanning or connecting, which is silent until an event. The driver
+    // refuses esp_wifi_set_channel then ("STA is scanning or connecting ...
+    // cannot set channel"), and a set that lands between a scan and an
+    // association locks the radio to the wrong channel mid-join. Defer without
+    // calling: the caller retries (the follower backs off), and once the driver
+    // has been quiet since the last Wi-Fi event the station turned out to be
+    // idle and the set goes through — the same window that resolves the
+    // deferred begin-time set.
+    if (!radio_.wifiStartedByNowTP &&
+        static_cast<int32_t>(nowMs() - lastWifiEventMs_.load()) < static_cast<int32_t>(kChannelDeferQuietMs))
+        return Status::LinkError;
     esp_err_t err = esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE);
-    if (err != ESP_OK) return err == ESP_ERR_INVALID_ARG ? Status::InvalidArgument : Status::LinkError;
+    if (err != ESP_OK) {
+        // "STA is scanning or connecting ... cannot set channel": calling again
+        // only warns, so stop until the station's state changes (stationChanged).
+        if (err == ESP_FAIL) joining_ = true;
+        return err == ESP_ERR_INVALID_ARG ? Status::InvalidArgument : Status::LinkError;
+    }
     Locked locked(*this);
     radio_.channel = ch;
     pendingChannel_ = 0;
@@ -1714,6 +1769,21 @@ void EspNowTransport::pollChannel(uint32_t now) {
     followInterface();  // also without Wi-Fi events
     bool fixed = channelFixed();
     if (discovery_) discovery_->setChannelInfo(radio_.channel, config_.channel.anchor || fixed, now);
+    // The deferred begin-time set: dropped when the network being joined fixed
+    // the channel, applied once the driver has been quiet since the last Wi-Fi
+    // event (an idle station, no join under way). A probe the driver refuses
+    // re-defers: the station is joining, and joining_ stops the calls until
+    // its state changes.
+    if (deferredChannel_ != 0) {
+        if (radio_.stationConnected || radio_.softApActive) {
+            deferredChannel_ = 0;
+        } else if (!joining_ &&
+                   static_cast<int32_t>(now - lastWifiEventMs_.load()) >= static_cast<int32_t>(kChannelDeferQuietMs)) {
+            uint8_t ch = deferredChannel_;
+            deferredChannel_ = 0;
+            if (setChannel(ch) != Status::Ok) deferredChannel_ = ch;
+        }
+    }
     if (kDiagnostics && diagnostics_ && diagnostics_->busy()) {
         pendingChannel_ = 0;  // deep discovery is visiting other channels
         return;
@@ -1756,6 +1826,7 @@ void EspNowTransport::adoptChannel(uint8_t ch, bool fixed, uint32_t now) {
 // once they lose us. On the new channel, we announce ourselves without
 // waiting for the channel to settle, so that searching followers find us.
 void EspNowTransport::stationChanged(uint32_t now) {
+    joining_ = false;  // the station's state changed: the driver may be called again
     uint8_t home = homeChannel_.exchange(0);
     bool fixed = channelFixed();
     radio_.stationConnected = stationConnected();
