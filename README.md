@@ -491,7 +491,7 @@ A unicast frame to a peer that is off or out of range takes the driver about 100
 ### Troubleshooting
 
 - **One board hears the other, but not the reverse.** Many cheap boards can't sustain full-power transmission from their supply. Their frames then never arrive, while they still receive normally.
-  - **Detection.** NowTP detects this (`stats().oneWayLinks`) and, by default, lowers its power until the frames get through.
+  - **Detection.** By default NowTP lowers its power until the frames get through, and counts the link in `stats().oneWayLinks` once a lower power has proved it. A peer that acknowledges at no power at all (its receiver, not this board's supply) leaves the power and the count unchanged.
   - **Measuring.** `diagnose()` reports the exact limits. One of our test boards lost every frame at 20 dBm, and lost OFDM frames above 13 dBm.
   - **Avoiding the search.** Set `radio.txPowerDbm` to the reported value.
 - **Two boards can't find each other.** Run `deepDiscover()` on one of them. It reports nodes on another channel, with another network ID, or only heard with Long Range.

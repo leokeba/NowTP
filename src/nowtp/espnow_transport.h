@@ -226,7 +226,8 @@ public:
     /// Engine counters plus radio-level ones.
     struct TransportStats : Stats {
         uint32_t droppedEvents = 0;  ///< Radio events lost because the event buffer was full.
-        uint32_t oneWayLinks = 0;    ///< Peers we hear but whose MAC never acknowledges our frames.
+        uint32_t oneWayLinks = 0;    ///< One-way links reported (LinkMonitor's OneWay): with the power fallback on,
+                                     ///< only those a lower power proved (a peer that never acknowledges isn't counted).
         uint32_t powerFallbacks = 0; ///< Times the transmit power was lowered automatically.
     };
 
