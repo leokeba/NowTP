@@ -756,7 +756,9 @@ void TimeSync::sendRequest(uint32_t now) {
     }
     uint32_t id = 0;
     Status st = links_[roundLink_].carrier->send(target(), msg, sizeof(msg), &id);
-    if (st == Status::QueueFull) {
+    if (st != Status::Ok) {
+        // QueueFull, or a refusal (anything but Ok: not sent): nothing went
+        // out, so record nothing and try again shortly.
         nextSampleAt_ = now + 2;
         return;
     }

@@ -461,6 +461,7 @@ struct FakeCarrier : TimeCarrier {
     size_t node = 0;
     TimeSync* core = nullptr;
     uint32_t nextToken = 1;
+    size_t attempts = 0;  // every send() call, taken or refused
     TimeCarrierLimits lim;
     const char* name() const override;
     Status send(const Mac& device, const uint8_t* data, size_t len, uint32_t* token) override;
@@ -487,6 +488,7 @@ struct FakeWire {
     std::vector<std::unique_ptr<FakeCarrier>> at;  // by node; null: not on this wire
     std::vector<bool> unplugged;  // nothing goes in or out, and reaches() says so
     std::vector<bool> silent;     // nothing goes in or out, but reaches() doesn't say so
+    std::vector<bool> refuse;     // sends come back refused (LinkError) while reaches() stays true
     std::vector<Packet> packets;
     std::vector<Report> reports;
     size_t sentCount = 0;
@@ -500,6 +502,7 @@ struct FakeWire {
             at.resize(node + 1);
             unplugged.resize(node + 1);
             silent.resize(node + 1);
+            refuse.resize(node + 1);
         }
         at[node].reset(new FakeCarrier());
         FakeCarrier& c = *at[node];
@@ -548,6 +551,8 @@ const char* FakeCarrier::name() const {
 Status FakeCarrier::send(const Mac& device, const uint8_t* data, size_t len, uint32_t* token) {
     testing::HeapExempt wireMemory;
     if (len > TimeSync::kMaxDatagram) std::abort();
+    attempts++;
+    if (wire->refuse[node]) return Status::LinkError;
     if (wire->unplugged[node]) return Status::LinkError;
     std::vector<size_t> to;
     if (device.isBroadcast()) {

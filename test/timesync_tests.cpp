@@ -965,6 +965,40 @@ TEST(timesync_fails_over_between_carriers) {
     CHECK(rig.carrier(f) == "udp");
 }
 
+TEST(timesync_a_refused_send_retries_instead_of_failing_the_link) {
+    // A carrier that refuses a send -- a status other than Ok or QueueFull,
+    // e.g. LinkError because the destination is unknown -- must not hold the
+    // round open: per the TimeCarrier::send contract (timesync.h:116-120)
+    // anything other than Ok means "not sent", so sendRequest() retries
+    // shortly and records nothing, as it does for QueueFull. It used to
+    // record an Exchange for any status but QueueFull: the round waited out
+    // kRoundGraceMs (300 ms) for an answer that could never come, endRound()
+    // saw answered == 0, failed the link for kLinkRetryMs (30 s) and, after
+    // three such rounds, skipped the reference for kRefSkipMs.
+    //
+    // Scenario: the follower's only carrier refuses its sends (LinkError,
+    // e.g. the destination is unknown to it) while reaches() still says
+    // true. It must keep retrying -- the wire sees the attempts -- and once
+    // the carrier takes sends again the follower synchronizes and stays
+    // accurate.
+    CarrierRig rig;
+    FakeWire& udp = rig.wire("udp");
+    size_t ref = rig.add(TimeRole::Reference, 8000000000ull, 0), f = rig.add(TimeRole::Follow, 1234ull, 30e-6);
+    for (size_t i : {ref, f}) udp.join(i, *rig.ts[i]);
+    rig.start();
+    udp.refuse[f] = true;
+    rig.net.run(1000);
+    // Hundreds of attempts in the second: the refused request is retried, not
+    // recorded. Before the fix one round's eight requests went out, then the
+    // round sat out its grace period for an answer that can never come and
+    // failed the link (and, after three such rounds, skipped the reference).
+    CHECK(udp.at[f]->attempts > 100);
+    // The carrier takes sends again: the open round goes through at once.
+    udp.refuse[f] = false;
+    CHECK(rig.net.runUntil([&] { return rig.ts[f]->synced(); }, 5000));
+    CHECK(rig.watch(f, ref, 10000) < kHopUs);
+}
+
 TEST(timesync_an_excluded_carrier_stops_counting_its_offers) {
     // A carrier left out of the order goes out of the election: setCarrierOrder()
     // drops what it carried ("nothing goes through it any more"). The transport
