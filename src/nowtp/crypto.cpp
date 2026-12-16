@@ -250,7 +250,10 @@ void hkdf(const uint8_t* salt, size_t saltLen, const uint8_t* ikm, size_t ikmLen
     }
     hmacSha256(salt, saltLen, ikm, ikmLen, prk);
 
-    uint8_t t[kSha256Size];
+    // Zeroed so the outLen == 0 path (loop skipped) leaves nothing
+    // uninitialised for the trailing wipe below; 32 bytes, once per
+    // derivation.
+    uint8_t t[kSha256Size] = {};
     size_t tLen = 0;
     for (uint8_t counter = 1; outLen > 0; ++counter) {
         HmacSha256 h(prk, sizeof(prk));

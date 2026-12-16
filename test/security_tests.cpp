@@ -109,6 +109,25 @@ TEST(crypto_hmac_and_hkdf_vectors) {
     CHECK(sameBytes(out, unhex("3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865")));
 }
 
+// hkdf with outLen == 0: `t` in crypto::hkdf is only written inside the
+// counter loop, so with outLen == 0 the loop is skipped and the trailing
+// wipe(t, sizeof(t)) touches stack bytes that were never initialised.
+// Zero-initialising t (crypto.cpp) makes that path unambiguous; no observer
+// could ever flag it (wipe overwrites the bytes without consuming their
+// value, so valgrind/MSan/cppcheck stay quiet before and after — verified
+// with the harness below and cppcheck 2.10/2.24-dev). This case pins the
+// degenerate call's observable contract: it returns and writes nothing.
+// The valgrind harness is test/hkdf_zero.cpp (docker command in its header).
+TEST(crypto_hkdf_zero_length_does_not_touch_out) {
+    const uint8_t salt[32] = {0x0b};
+    const uint8_t ikm[32] = {0x0c};
+    const uint8_t info[4] = {'i', 'n', 'f', 'o'};
+    uint8_t out[8];
+    std::memset(out, 0xEE, sizeof(out));
+    crypto::hkdf(salt, sizeof(salt), ikm, sizeof(ikm), info, sizeof(info), out, 0);
+    for (size_t i = 0; i < sizeof(out); ++i) CHECK(out[i] == 0xEE);
+}
+
 TEST(crypto_x25519_vectors) {
     auto a = unhex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
     auto b = unhex("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb");
