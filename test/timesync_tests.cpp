@@ -510,6 +510,59 @@ TEST(timesync_skips_a_candidate_that_never_acks) {
     CHECK(rig.ts[c]->synced());
 }
 
+TEST(timesync_sends_no_rounds_to_a_skipped_one_way_peer) {
+    // The bench fix (7500a28) pinned as a regression: once a candidate whose
+    // rounds never answer is skipped, the followers send it no time rounds at
+    // all. Before the fix the symptom was 12-21 messages a minute to de3c
+    // (~20% of channel 7's airtime, nowtp-airtime-board report): every
+    // follower kept retrying the one-way peer for as long as it stayed in the
+    // election. Scenario (as in timesync_skips_a_candidate_that_never_acks):
+    // a, the lowest MAC, is one-way — its radio never answers a unicast, and
+    // everything it sends reaches everyone. b follows a at first; after
+    // kMaxRefFailRounds unanswered rounds b skips a and takes over, and a
+    // stays skipped for kRefSkipMs (10 minutes), longer than the window below.
+    // Count the frames sent to a: while b follows a they grow at the round
+    // rate; the count snapshotted at the skip must not grow in a further
+    // window (zero new time rounds to the skipped one-way peer).
+    TimeRig rig;
+    size_t a = rig.add(TimeRole::Candidate, 4000000000ull, 0), b = rig.add(TimeRole::Candidate, 1000ull, 15e-6),
+           c = rig.add(TimeRole::Candidate, 2000ull, -15e-6);
+    // One-way: frames to a are lost (its radio receives poorly); everything
+    // from a reaches everyone.
+    rig.net.linkModel = [a](size_t, size_t to, PhyRate, float) { return to == a ? 1.0 : 0.0; };
+    // The counted frames are the unicast ones sent to a — in this rig exactly
+    // TimeSync's rounds — via the sim's per-frame hook, not the linkModel:
+    // the linkModel is asked once per receiver of a broadcast too, so a
+    // counter there also counts Discovery's announcements (measured: +30
+    // frames in the 30 s window after the skip, b and c at the 2000 ms
+    // announce interval). Discovery announces by broadcast; nothing else in
+    // the rig unicasts to a.
+    size_t toA = 0;
+    Mac macA = rig.net.mac(a);
+    rig.net.dropIf = [&toA, macA](const sim::Frame& f) {
+        if (f.dst == macA) ++toA;
+        return false;  // not force-dropped: the linkModel still loses them
+    };
+    rig.start();
+    // b follows a at first (the lowest MAC): its rounds never answer, so after
+    // a few failed rounds b drops a and takes over.
+    CHECK(rig.net.runUntil([&] { return rig.ts[b]->isReference(); }, 40000));
+    CHECK(rig.net.runUntil([&] { return rig.ts[c]->synced(); }, 10000));
+    CHECK(rig.ts[c]->status().reference == rig.net.mac(b));
+    CHECK(rig.ts[b]->status().reference != rig.net.mac(a));
+    // The skip has happened: rounds did go out while b followed a. Snapshot
+    // the count and run a further window (a stays skipped for kRefSkipMs, 10
+    // minutes): no new frames to the skipped one-way peer.
+    size_t atSkip = toA;
+    CHECK(atSkip > 0);
+    rig.net.run(30000);
+    CHECK_EQ(toA, atSkip);
+    // Never back to a: running on, the reference stays b.
+    CHECK(rig.ts[b]->isReference());
+    CHECK(rig.ts[c]->status().reference == rig.net.mac(b));
+    CHECK(rig.ts[c]->synced());
+}
+
 TEST(timesync_drops_a_reference_that_turns_one_way) {
     // A configured reference that is healthy, then its link turns one-way (its
     // frames still arrive, but it stops answering a unicast, as a
