@@ -50,6 +50,11 @@ public:
     uint8_t chan = 1;
     bool lr = false;
     bool channelLocked = false;  // like a station connected to an AP
+    /// Like the driver while the station scans or connects: it refuses
+    /// esp_wifi_set_channel ("STA is scanning or connecting ... cannot set
+    /// channel", ESP_FAIL), which the transport maps to LinkError. A join
+    /// ends, so the refusal is transient — unlike disallowedChannels below.
+    bool joining = false;
     /// Channels not allowed in this radio's country (regulatory domain); as
     /// esp_wifi_set_channel refuses them, setChannel() does.
     std::vector<uint8_t> disallowedChannels;
@@ -90,6 +95,7 @@ public:
     bool rateUsable(nowtp::PhyRate r) const override { return nowtp::isValid(r) && (!nowtp::isLongRange(r) || lr); }
     uint8_t channel() const override { return chan; }
     Status setChannel(uint8_t c) override {
+        if (joining) return Status::LinkError;  // as the driver refuses mid-join
         if (channelLocked) return Status::InvalidState;
         if (c < 1 || c > 14) return Status::InvalidArgument;
         for (size_t i = 0; i < disallowedChannels.size(); ++i) {

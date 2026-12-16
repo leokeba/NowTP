@@ -184,6 +184,8 @@ private:
     void endSweep(uint32_t now);
     void abortSweep();
     bool moveTo(uint8_t channel, uint32_t now);
+    void deferMove(uint8_t channel, uint32_t now);
+    void retryDeferred(uint32_t now);
 
     Discovery& discovery_;
     RadioControl& radio_;
@@ -211,6 +213,13 @@ private:
     size_t step_ = 0;
     uint32_t stepEnd_ = 0;
     uint8_t origin_ = 0;
+
+    // A move the radio refused for now: the station is scanning or connecting
+    // and the driver answers "cannot set channel". Retried until it lands or
+    // something newer owns the radio (see retryDeferred()).
+    uint8_t deferred_ = 0;
+    uint32_t deferAt_ = 0;
+    uint32_t deferBackoff_ = 0;
 };
 
 }  // namespace nowtp

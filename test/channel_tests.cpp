@@ -126,6 +126,47 @@ TEST(channel_move_refused_by_the_radio_keeps_the_follower_working) {
     CHECK_EQ(rig.chan(node), 6);
 }
 
+// A move refused while the station scans or connects (the driver answers
+// "STA is scanning or connecting ... cannot set channel", which the transport
+// maps to LinkError) must not be dropped: the follower defers it and retries
+// once the join ends. Mirrors the 2026-12-07 gledopto-c boot, where the
+// configured channel 1 against the AP on 7 hit that refusal on 23/23 restarts.
+//
+// Scenario: a node on 5, an anchor on 7 (the access point's channel). The
+// node's radio refuses setChannel with LinkError while the station joins
+// (SimRadio::joining, transient — unlike disallowedChannels, which is
+// permanent). The anchor's announcement leaks in mid-join, so the follower's
+// move to 7 is refused. The join ends and the radio allows sets again.
+// Expected: the deferred move lands — the node is on 7 and has the anchor in
+// its table — without a new announcement from the anchor (cross-channel
+// frames never reach the node, so only a retry can move it).
+TEST(channel_move_deferred_while_the_station_joins) {
+    FollowRig rig;
+    size_t node = rig.add(5, false);
+    size_t anchor = rig.add(7, true);
+    rig.start();
+    rig.net.run(600);  // the anchor announces; cross-channel frames never reach the node
+    CHECK_EQ(rig.chan(node), 5);
+    CHECK_EQ(rig.chan(anchor), 7);
+    // The station joins: the driver refuses esp_wifi_set_channel while it
+    // scans or connects, and the transport maps that refusal to LinkError.
+    rig.net.node(node).radio.joining = true;
+    // The anchor's announcement leaks in mid-join (the simulation connects
+    // equal channels only): the follower's move to 7 is refused.
+    rig.leak(anchor, node);
+    rig.net.run(10);
+    CHECK_EQ(rig.chan(node), 5);  // refused: still here
+    // The join goes on for a while: retries are still refused and back off.
+    rig.net.run(300);
+    // The join ends. The deferred move must land without another announcement
+    // from the anchor: nothing else can reach the node across channels, so a
+    // retry on its deadline is the only thing that can move it.
+    rig.net.node(node).radio.joining = false;
+    CHECK(rig.net.runUntil([&] { return rig.chan(node) == 7; }, 3000));
+    rig.net.run(1000);  // the node announces itself on 7; the anchor answers
+    CHECK(rig.disc[node]->find(rig.net.mac(anchor)) != nullptr);
+}
+
 TEST(channel_no_search_without_anchors) {
     FollowRig rig;
     size_t a = rig.add(3, false), b = rig.add(3, false);

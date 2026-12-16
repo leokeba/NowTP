@@ -14,6 +14,14 @@ inline bool reached(uint32_t now, uint32_t deadline) {
     return static_cast<int32_t>(now - deadline) >= 0;
 }
 
+// A move the radio refused is retried from this short gap first, widening with
+// each refusal up to the cap. The driver refuses esp_wifi_set_channel while
+// the station scans or connects ("STA is scanning or connecting ... cannot set
+// channel") and a join ends within seconds; a permanent refusal settles at the
+// cap instead of calling the driver every 10 ms forever.
+constexpr uint32_t kChannelRetryMs = 10;
+constexpr uint32_t kChannelRetryCapMs = 1000;
+
 }  // namespace
 
 constexpr size_t ChannelSweep::kMaxNodes;
@@ -65,6 +73,7 @@ void ChannelFollower::stop() {
     hasLeader_ = false;
     joinDue_ = false;
     sweepDue_ = false;
+    deferred_ = 0;
 }
 
 bool ChannelFollower::free() const {
@@ -231,11 +240,47 @@ void ChannelFollower::onChannelChanged(uint8_t channel, uint32_t now) {
 }
 
 bool ChannelFollower::moveTo(uint8_t channel, uint32_t now) {
-    if (radio_.setChannel(channel) != Status::Ok) return false;
+    Status st = radio_.setChannel(channel);
+    if (st != Status::Ok) {
+        // The radio refused for now (e.g. the station is scanning or
+        // connecting): defer the move instead of dropping it. An InvalidState
+        // (an access point fixed the channel) or an InvalidArgument (a channel
+        // not allowed here) will not turn into Ok on its own.
+        if (st == Status::LinkError) deferMove(channel, now);
+        return false;
+    }
+    deferred_ = 0;
     okSince_ = now;
     discovery_.arrived(channel, now);
     if (handler_) handler_(channel);
     return true;
+}
+
+void ChannelFollower::deferMove(uint8_t channel, uint32_t now) {
+    deferred_ = channel;
+    deferBackoff_ = kChannelRetryMs;
+    deferAt_ = now + kChannelRetryMs;
+}
+
+// Retries the refused move on its deadline: a join ends, and the move waits
+// only as long as the radio says no. Something newer — a pin, a search, an
+// access point — owns the radio then, and the deferred move gives way.
+void ChannelFollower::retryDeferred(uint32_t now) {
+    if (deferred_ == 0) return;
+    if (pinned_ != 0 || searching_ || !free()) {
+        deferred_ = 0;
+        return;
+    }
+    if (radio_.channel() == deferred_) {
+        deferred_ = 0;  // the channel we wanted is ours already
+        return;
+    }
+    if (!reached(now, deferAt_)) return;
+    uint32_t backoff = deferBackoff_;  // a fresh refusal restarts it in moveTo()
+    if (moveTo(deferred_, now)) return;
+    backoff = backoff < kChannelRetryCapMs ? backoff * 2 : kChannelRetryCapMs;
+    deferBackoff_ = backoff;
+    deferAt_ = now + backoff;
 }
 
 Status ChannelFollower::search(uint32_t now) {
@@ -462,6 +507,7 @@ void ChannelFollower::tick(uint32_t now) {
         joinDue_ = false;
         joinLeader(now);
     }
+    retryDeferred(now);
     if (searching_) {
         if (reached(now, stepEnd_)) {
             if (full_) record(plan_[step_], stepStart_);
@@ -498,6 +544,7 @@ void ChannelFollower::nextTick(Deadline& d) const {
         return;
     }
     if (pinned_ != 0) return;
+    if (deferred_ != 0) d.at(deferAt_);
     if (sweepDue_) {
         d.at(okSince_);
         return;
