@@ -965,6 +965,57 @@ TEST(timesync_fails_over_between_carriers) {
     CHECK(rig.carrier(f) == "udp");
 }
 
+TEST(timesync_a_one_way_reference_is_kept_while_another_carrier_reaches_it) {
+    // A reference one-way on one carrier but reachable on another is *kept*:
+    // the carrier-level skip (pickLink, timesync.cpp:234, a carrier whose last
+    // round got no answer is passed over 30 s) and the offer-level skip
+    // (failRef, timesync.cpp:908, three consecutive unanswered rounds skip the
+    // reference for kRefSkipMs) interact. Rounds on the working carrier
+    // succeed and reset failedRounds (endRound, timesync.cpp:944), so the
+    // reference must never be skipped while any carrier answers it.
+    //
+    // Scenario: candidates a (lowest MAC, acts), b and c; two wires, w2 joined
+    // first (preferred) and w1. w2 is one-way for a from the start (silent:
+    // every packet touching a is lost there, reaches() still says yes), w1 is
+    // healthy. The first round goes by w2 and gets no answer: w2 fails for
+    // 30 s and failedRounds reaches 1; the next round by w1 answers and the
+    // count starts over. Running on, w2 is retried every 30 s and fails
+    // again, and w1 keeps the reference alive: a is never skipped, b never
+    // takes over, and c stays synchronized to a.
+    CarrierRig rig;
+    FakeWire& w2 = rig.wire("w2", 1);
+    FakeWire& w1 = rig.wire("w1", 1);
+    size_t a = rig.add(TimeRole::Candidate, 4000000000ull, 0), b = rig.add(TimeRole::Candidate, 1000ull, 15e-6),
+           c = rig.add(TimeRole::Candidate, 2000ull, -15e-6);
+    for (size_t i : {a, b, c}) {
+        w2.join(i, *rig.ts[i]);
+        w1.join(i, *rig.ts[i]);
+    }
+    w2.silent[a] = true;
+    rig.start();
+    // The first round goes by w2 (preferred, joined first) and gets no answer:
+    // w2 is passed over 30 s and the offer's failedRounds reaches 1. The next
+    // round goes by w1 and answers: b and c follow a, the lowest MAC, and the
+    // count starts over.
+    CHECK(rig.net.runUntil([&] { return rig.ts[b]->synced() && rig.ts[c]->synced(); }, 10000));
+    CHECK(rig.ts[b]->status().reference == rig.ids[a]);
+    CHECK(rig.ts[c]->status().reference == rig.ids[a]);
+    CHECK(absValue(rig.error(b, a)) < kHopUs);
+    CHECK(rig.carrier(b) == "w1");
+    // Running on: w2 is retried every 30 s and fails again, and every w1 round
+    // resets the count -- a is never skipped, b never takes over. Had the w1
+    // successes not reset failedRounds, w2's failures (the first at the start,
+    // then at ~30 s and ~60 s) would have skipped a and b would have taken
+    // over inside this window.
+    CHECK(rig.watch(b, a, 90000) < kTwoHopsUs);
+    CHECK(!rig.ts[b]->isReference());
+    CHECK(rig.ts[b]->status().reference == rig.ids[a]);
+    CHECK(rig.ts[c]->status().reference == rig.ids[a]);
+    CHECK(rig.ts[c]->synced());
+    CHECK(absValue(rig.error(c, a)) < kTwoHopsUs);
+    CHECK(rig.carrier(b) == "w1");
+}
+
 TEST(timesync_a_refused_send_retries_instead_of_failing_the_link) {
     // A carrier that refuses a send -- a status other than Ok or QueueFull,
     // e.g. LinkError because the destination is unknown -- must not hold the
