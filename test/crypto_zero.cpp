@@ -93,11 +93,49 @@ static int case_hkdf_salt_len_zero() {
     return 0;
 }
 
+// Scenario: hkdf with infoLen 0 — the expand loop still runs and HMACs an
+// empty info concatenation. Reference: the RFC 5869 expand step built by hand
+// from the public HmacSha256 (T(1) = HMAC(prk, info || 0x01) with empty info,
+// T(2) = HMAC(prk, T(1) || info || 0x02)), not from hkdf itself.
+static int case_hkdf_info_len_zero() {
+    const uint8_t salt[13] = {0x0b};
+    const uint8_t ikm[22] = {0x0c};
+    uint8_t out[48];
+    uint8_t want[48];
+    const uint8_t emptyInfo[1] = {0};  // passed with length 0
+    // RFC 5869 by hand: prk = HMAC(salt, ikm); T(1) = HMAC(prk, info||0x01),
+    // T(2) = HMAC(prk, T(1)||info||0x02), with info empty.
+    uint8_t prk[nowtp::crypto::kSha256Size];
+    nowtp::crypto::hmacSha256(salt, sizeof(salt), ikm, sizeof(ikm), prk);
+    uint8_t counter = 1;
+    uint8_t t1[nowtp::crypto::kSha256Size];
+    nowtp::crypto::HmacSha256 h1(prk, sizeof(prk));
+    h1.update(emptyInfo, 0);  // empty info
+    h1.update(&counter, 1);
+    h1.finish(t1);
+    std::memcpy(want, t1, sizeof(t1));
+    counter = 2;
+    uint8_t t2[nowtp::crypto::kSha256Size];
+    nowtp::crypto::HmacSha256 h2(prk, sizeof(prk));
+    h2.update(t1, sizeof(t1));
+    h2.update(emptyInfo, 0);  // empty info
+    h2.update(&counter, 1);
+    h2.finish(t2);
+    std::memcpy(want + sizeof(t1), t2, sizeof(want) - sizeof(t1));  // the 48 bytes end inside T(2)
+    nowtp::crypto::hkdf(salt, sizeof(salt), ikm, sizeof(ikm), emptyInfo, 0, out, sizeof(out));
+    if (std::memcmp(out, want, sizeof(out)) != 0) {
+        std::printf("FAIL: hkdf(info, 0) != the RFC 5869 expand step by hand\n");
+        return 1;
+    }
+    return 0;
+}
+
 int main() {
     if (case_sha256_len_zero() != 0) return 1;
     if (case_hmac_key_len_zero() != 0) return 1;
     if (case_hmac_data_len_zero() != 0) return 1;
     if (case_hkdf_salt_len_zero() != 0) return 1;
+    if (case_hkdf_info_len_zero() != 0) return 1;
     std::printf("ok\n");
     return 0;
 }
