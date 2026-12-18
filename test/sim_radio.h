@@ -56,7 +56,9 @@ public:
     /// ends, so the refusal is transient — unlike disallowedChannels below.
     bool joining = false;
     /// Channels not allowed in this radio's country (regulatory domain); as
-    /// esp_wifi_set_channel refuses them, setChannel() does.
+    /// esp_wifi_set_channel refuses them (ESP_ERR_INVALID_ARG), setChannel()
+    /// does, and the transport maps that to InvalidArgument. Permanent: unlike
+    /// joining, the channel never turns into Ok on its own.
     std::vector<uint8_t> disallowedChannels;
     nowtp::PhyRate bcast = nowtp::PhyRate::Default;
     nowtp::PhyRate unicastDefault = nowtp::PhyRate::Default;
@@ -99,7 +101,7 @@ public:
         if (channelLocked) return Status::InvalidState;
         if (c < 1 || c > 14) return Status::InvalidArgument;
         for (size_t i = 0; i < disallowedChannels.size(); ++i) {
-            if (disallowedChannels[i] == c) return Status::LinkError;  // as the transport maps driver refusals
+            if (disallowedChannels[i] == c) return Status::InvalidArgument;  // ESP_ERR_INVALID_ARG, as the driver
         }
         chan = c;
         return Status::Ok;
