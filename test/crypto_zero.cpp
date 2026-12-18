@@ -56,9 +56,29 @@ static int case_hmac_key_len_zero() {
     return 0;
 }
 
+// Scenario: hmacSha256(key, keyLen, data, 0, out) — the empty-data path.
+// The constructor already pre-loaded the ipad into inner_, so update(data, 0)
+// skips its loop and finish() pads from that state. Reference: an incremental
+// HmacSha256 constructed the same way and finished without any update.
+static int case_hmac_data_len_zero() {
+    const uint8_t key[8] = {0x0b};
+    const uint8_t data[16] = {0xcd};
+    uint8_t out[nowtp::crypto::kSha256Size];
+    uint8_t want[nowtp::crypto::kSha256Size];
+    nowtp::crypto::HmacSha256 h(key, sizeof(key));  // no update(): the empty-data path
+    h.finish(want);
+    nowtp::crypto::hmacSha256(key, sizeof(key), data, 0, out);
+    if (std::memcmp(out, want, sizeof(out)) != 0) {
+        std::printf("FAIL: hmacSha256(..., data, 0) != HMAC finished without an update\n");
+        return 1;
+    }
+    return 0;
+}
+
 int main() {
     if (case_sha256_len_zero() != 0) return 1;
     if (case_hmac_key_len_zero() != 0) return 1;
+    if (case_hmac_data_len_zero() != 0) return 1;
     std::printf("ok\n");
     return 0;
 }
