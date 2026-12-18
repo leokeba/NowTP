@@ -342,6 +342,8 @@ void ChannelFollower::beginSearch(bool anyPeer, bool full, uint32_t now) {
     searchAny_ = anyPeer;
     full_ = full;
     origin_ = radio_.channel();
+    stepDeferAt_ = 0;
+    stepDeferBackoff_ = 0;
     plan_.clear();
     uint8_t first = config_.preferred != origin_ ? config_.preferred : 0;
     if (first != 0) plan_.push_back(first);
@@ -373,15 +375,30 @@ void ChannelFollower::step(uint32_t now) {
             searching_ = false;  // an access point took over the channel
             return;
         }
+        if (st == Status::LinkError) {
+            // The radio refused for now: the station is scanning or connecting
+            // and the driver answers "cannot set channel" until the join ends.
+            // Wait on this channel and retry (widening, like a deferred move)
+            // instead of skipping it: a search started mid-join would
+            // otherwise skip every channel and end at its origin having heard
+            // nothing (gledopto-c, task 2026-12-15-1711-nowtp-channel-join).
+            if (stepDeferAt_ == 0) stepDeferBackoff_ = kChannelRetryMs;
+            else if (stepDeferBackoff_ < kChannelRetryCapMs) stepDeferBackoff_ *= 2;
+            stepDeferAt_ = now + stepDeferBackoff_;
+            return;
+        }
         if (st != Status::Ok) {
+            stepDeferAt_ = 0;  // a fresh channel waits on its own, if refused
             step_++;  // not allowed in this country, for example
             continue;
         }
+        stepDeferAt_ = 0;
         discovery_.discover(now);
         stepStart_ = now;
         stepEnd_ = now + config_.dwellMs;
         return;
     }
+    stepDeferAt_ = 0;
     if (full_) {
         endSweep(now);
     } else {
@@ -509,6 +526,12 @@ void ChannelFollower::tick(uint32_t now) {
     }
     retryDeferred(now);
     if (searching_) {
+        if (stepDeferAt_ != 0) {
+            // A step the radio refused for now: retry it on its deadline (it
+            // lands once the join ends), else dwell or move on as step() says.
+            if (reached(now, stepDeferAt_)) step(now);
+            return;
+        }
         if (reached(now, stepEnd_)) {
             if (full_) record(plan_[step_], stepStart_);
             step_++;
@@ -540,7 +563,7 @@ void ChannelFollower::nextTick(Deadline& d) const {
     if (!running_ || suspended_) return;
     if (joinDue_) d.at(joinAt_);
     if (searching_) {
-        d.at(stepEnd_);
+        d.at(stepDeferAt_ != 0 ? stepDeferAt_ : stepEnd_);
         return;
     }
     if (pinned_ != 0) return;

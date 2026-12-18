@@ -220,6 +220,13 @@ private:
     uint8_t deferred_ = 0;
     uint32_t deferAt_ = 0;
     uint32_t deferBackoff_ = 0;
+
+    // A search step the radio refused for now (LinkError, the station is
+    // scanning or connecting): the same channel is retried on this deadline,
+    // widening with each refusal up to kChannelRetryCapMs, instead of being
+    // skipped for the whole search (see step()).
+    uint32_t stepDeferAt_ = 0;
+    uint32_t stepDeferBackoff_ = 0;
 };
 
 }  // namespace nowtp

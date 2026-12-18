@@ -167,6 +167,44 @@ TEST(channel_move_deferred_while_the_station_joins) {
     CHECK(rig.disc[node]->find(rig.net.mac(anchor)) != nullptr);
 }
 
+// A search started while the station scans or connects (the driver refuses
+// esp_wifi_set_channel, which the transport maps to LinkError) must pause, not
+// give up: the refusal is transient and the join ends within seconds. Skipping
+// every refused channel ended the search at its origin having heard nothing —
+// the 20-restart loop on gledopto-c (task 2026-12-15-1711-nowtp-channel-join)
+// stepped channels 1→13 at ~10 ms intervals right after a failed join attempt.
+//
+// Scenario: a node on 5, an anchor on 7. The radio refuses every setChannel
+// while the station joins; the search starts mid-join and the join ends
+// mid-search. Expected: the search waits on the refused channel and resumes
+// when the radio allows sets again, ending on the anchor's channel.
+TEST(channel_search_pauses_while_the_station_joins) {
+    FollowRig rig;
+    ChannelConfig cc;
+    cc.dwellMs = 100;
+    size_t anchor = rig.add(7, true);
+    size_t node = rig.add(5, false, cc);
+    rig.start();
+    rig.net.run(600);
+    // The station joins: every setChannel is refused (LinkError, as the
+    // driver refuses while it scans or connects).
+    rig.net.node(node).radio.joining = true;
+    uint32_t t0 = rig.net.now();
+    CHECK(rig.fol[node]->search(t0) == Status::Ok);
+    CHECK(rig.fol[node]->searching());
+    // The join goes on: the search waits (retries the same channel with a
+    // widening gap) instead of skipping every channel and ending at its
+    // origin having heard nothing.
+    rig.net.run(300);
+    CHECK(rig.fol[node]->searching());
+    CHECK_EQ(rig.chan(node), 5);
+    // The join ends: the search resumes and finds the anchor on 7.
+    rig.net.node(node).radio.joining = false;
+    CHECK(rig.net.runUntil([&] { return rig.chan(node) == 7 && !rig.fol[node]->searching(); }, 10000));
+    rig.net.run(1000);
+    CHECK(rig.disc[node]->find(rig.net.mac(anchor)) != nullptr);
+}
+
 TEST(channel_no_search_without_anchors) {
     FollowRig rig;
     size_t a = rig.add(3, false), b = rig.add(3, false);
