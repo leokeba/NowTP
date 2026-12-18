@@ -636,6 +636,50 @@ TEST(link_monitor_does_not_lower_power_for_a_chance_ack) {
     CHECK(!rig.monitor->fallbackActive());
 }
 
+// The first confirm ping is lost like a collision: one lost frame at the
+// original power proves nothing, and the power works again on the next ping.
+// The search must not have concluded on that one failure. (Pins
+// kConfirmFailures: with fewer, the re-check at the lower power would still
+// conclude PowerLowered here.)
+TEST(link_monitor_keeps_power_for_a_confirm_ping_collision) {
+    MonitorRig rig;
+    size_t weak = rig.a;
+    size_t high = 0;
+    // a's frames get through above 13.5 dBm only after 27 of them are lost:
+    // the link is bad but not dead. Every lost message sends its frame
+    // frameRetries + 1 times, so the 27 are the three messages that start the
+    // search (their nine failure reports; eight consecutive ones start it),
+    // the search's twelve at 17 and 15, and the first two confirm pings at
+    // the original power; the 28th gets through — the third confirm ping,
+    // whose Ok keeps the power.
+    rig.net.linkModel = [weak, &high](size_t from, size_t, PhyRate, float dbm) {
+        if (from != weak) return 0.0;
+        if (dbm <= 13.5f) return 0.0;
+        return high++ < 27 ? 1.0 : 0.0;
+    };
+    // No aTalks: a's own traffic would consume the loss budget at the
+    // original power. After the three messages, only the search's and the
+    // confirm's pings go from a.
+    static const uint8_t data[2] = {9, 9};
+    int queued = 0;
+    while (queued < 3) {
+        Status s = rig.net.engine(rig.a).send(rig.net.mac(rig.b), 1, data, sizeof(data), SendOptions(), nullptr,
+                                              rig.net.now());
+        if (s == Status::QueueFull) {
+            rig.net.step();
+            continue;
+        }
+        CHECK(s == Status::Ok);
+        queued++;
+    }
+    CHECK(rig.net.runUntil([&] { return rig.count(LinkMonitor::Event::PowerKept) > 0; }, 20000));
+    CHECK_EQ(rig.count(LinkMonitor::Event::PowerLowered), 0u);
+    CHECK_EQ(rig.count(LinkMonitor::Event::OneWay), 0u);
+    CHECK_EQ(rig.count(LinkMonitor::Event::FallbackStarted), 1u);
+    CHECK_EQ(rig.net.node(rig.a).radio.power, 20.0f);
+    CHECK(!rig.monitor->fallbackActive());
+}
+
 // A peer briefly away (rebooting, scanning) fails our frames too. The search
 // may find that a lower power "works" once it is back, but the original
 // power works as well then: it stays.
