@@ -4,7 +4,9 @@
 // test/hkdf_zero.cpp (the same pattern: no behaviour change, a regression
 // guard — valgrind only flags *use* of uninitialised values, so these cases
 // catch future code that consumes uninitialised stack, not the current code).
-// Cases so far: sha256 with len 0. Run:
+// Cases: sha256 with len 0, hmacSha256 with keyLen 0 and with dataLen 0,
+// hkdf with saltLen 0 and with infoLen 0, Sha256::update with empty chunks.
+// Run:
 //   docker run --rm -v <task dir>:<task dir> debian:bookworm sh -c \
 //     'apt-get update -qq && apt-get install -y -qq valgrind g++ && \
 //      g++ -std=c++11 -O0 -g -I<task dir>/NowTP/src <task dir>/NowTP/test/crypto_zero.cpp \
@@ -130,12 +132,38 @@ static int case_hkdf_info_len_zero() {
     return 0;
 }
 
+// Scenario: Sha256 incremental update with empty chunks — update(data, 0)
+// adds 0 to total_ and skips its loop; the block buffer and padding in
+// finish() must be unaffected by the interleaved empty calls. Reference: the
+// one-shot sha256 of the same bytes.
+static int case_sha256_empty_chunks() {
+    const uint8_t data[70] = {0xAB};  // crosses one 64-byte block boundary
+    uint8_t out[nowtp::crypto::kSha256Size];
+    uint8_t want[nowtp::crypto::kSha256Size];
+    nowtp::crypto::sha256(data, sizeof(data), want);
+    nowtp::crypto::Sha256 s;
+    s.update(data, 0);            // before anything
+    s.update(data, 30);           // partial block
+    s.update(data + 30, 0);       // between chunks
+    s.update(data + 30, 34);      // completes the first block
+    s.update(data + 64, 0);       // at a block boundary
+    s.update(data + 64, 6);       // remainder
+    s.update(data + 64, 0);       // before finish()'s padding
+    s.finish(out);
+    if (std::memcmp(out, want, sizeof(out)) != 0) {
+        std::printf("FAIL: interleaved empty updates changed the digest\n");
+        return 1;
+    }
+    return 0;
+}
+
 int main() {
     if (case_sha256_len_zero() != 0) return 1;
     if (case_hmac_key_len_zero() != 0) return 1;
     if (case_hmac_data_len_zero() != 0) return 1;
     if (case_hkdf_salt_len_zero() != 0) return 1;
     if (case_hkdf_info_len_zero() != 0) return 1;
+    if (case_sha256_empty_chunks() != 0) return 1;
     std::printf("ok\n");
     return 0;
 }
