@@ -13,7 +13,10 @@ namespace nowtp {
 /// peers to see that they hear us, and, with the power fallback on, looks
 /// for a lower transmit power that a weak supply sustains. A lower power that
 /// works is re-checked at the original one: a peer briefly away (rebooting,
-/// on another channel) is not a power problem. Platform-independent; runs
+/// on another channel) is not a power problem. The original power has to fail
+/// several times in a row, and the lower power one more time, before the
+/// search concludes on it: one chance ack is not a sagging supply.
+/// Platform-independent; runs
 /// under the transport's lock. Its pings complete into it: it must outlive
 /// the engine's queue (Engine::cancelAll(), or the engine itself).
 class LinkMonitor {
@@ -25,7 +28,7 @@ public:
         FallbackStarted, ///< Trying lower powers for `peer`, first `toDbm`.
         PowerKept,       ///< `peer` got through at `fromDbm` again: it was away, power is unchanged.
         PowerLowered,    ///< Lowered from `fromDbm` to `toDbm`, which `peer` acknowledges.
-        FallbackFailed,  ///< No lower power reached `peer`; back at `fromDbm`.
+        FallbackFailed,  ///< Nothing was proven — no lower power kept working; back at `fromDbm`.
     };
 
     /// The radio's power, and where events go (logs, statistics).
@@ -75,6 +78,10 @@ private:
         uint32_t nextAt;
     };
     struct Fallback {
+        // Search: pinging the ladder. Confirm: re-testing the original power
+        // after a lower one worked. Recheck: the lower power once more, after
+        // the original kept failing — one chance ack proves nothing.
+        enum class Phase : uint8_t { Search, Confirm, Recheck };
         bool active = false;
         Mac peer;
         float original = 0;
@@ -82,8 +89,9 @@ private:
         size_t steps = 0;
         size_t index = 0;
         uint8_t failures = 0;
+        uint8_t confirmFailures = 0;
         bool pingInFlight = false;
-        bool confirming = false;  // re-testing the original power after a success
+        Phase phase = Phase::Search;
         uint32_t nextPingAt = 0;
         Mac tried[8];  // the most recent peers tried
         size_t triedCount = 0;

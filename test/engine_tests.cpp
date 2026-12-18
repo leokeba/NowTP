@@ -604,6 +604,38 @@ TEST(link_monitor_lowers_power_for_a_one_way_link) {
     CHECK_EQ(rig.count(LinkMonitor::Event::FallbackStarted), 1u);
 }
 
+// gledopto-d, 2026-12-07: a stranger with a broken receiver acked the search
+// ping once at a lower power and never again, at the lower power or the
+// original. One chance ack must not conclude a sagging supply: the original
+// power fails three times in a row, the re-check of the lower power fails
+// too, so nothing is proven — FallbackFailed, the original power restored,
+// no OneWay, no PowerLowered.
+TEST(link_monitor_does_not_lower_power_for_a_chance_ack) {
+    MonitorRig rig;
+    size_t weak = rig.a;
+    bool acked = false;
+    // a's frames get through only at 13 dBm or less, and only the first one:
+    // the stranger's receiver let one search ping through by chance.
+    rig.net.linkModel = [weak, &acked](size_t from, size_t, PhyRate, float dbm) {
+        if (from != weak) return 0.0;
+        if (dbm > 13.5f) return 1.0;
+        if (acked) return 1.0;
+        acked = true;
+        return 0.0;
+    };
+    rig.aTalks = true;
+    CHECK(rig.net.runUntil([&] { return rig.count(LinkMonitor::Event::FallbackStarted) > 0; }, 20000));
+    // From here on nothing but the search's own pings goes from a: a's own
+    // traffic at a lower power would answer for the stranger's one chance
+    // ack, and the scenario is that it acks nothing ever again.
+    rig.aTalks = false;
+    CHECK(rig.net.runUntil([&] { return rig.count(LinkMonitor::Event::FallbackFailed) > 0; }, 30000));
+    CHECK_EQ(rig.count(LinkMonitor::Event::PowerLowered), 0u);
+    CHECK_EQ(rig.count(LinkMonitor::Event::OneWay), 0u);
+    CHECK_EQ(rig.net.node(rig.a).radio.power, 20.0f);  // the original, restored
+    CHECK(!rig.monitor->fallbackActive());
+}
+
 // A peer briefly away (rebooting, scanning) fails our frames too. The search
 // may find that a lower power "works" once it is back, but the original
 // power works as well then: it stays.

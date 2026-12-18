@@ -19,6 +19,7 @@ const uint8_t kPing[1] = {0};  // type 0: ignored by the receiver's diagnostics
 constexpr uint8_t kCheckPings = 3;
 constexpr uint32_t kCheckSpacingMs = 200;
 constexpr uint32_t kRetryMs = 50;
+constexpr uint8_t kConfirmFailures = 3;  // original-power failures in a row before the search concludes on them
 
 }  // namespace
 
@@ -125,8 +126,9 @@ void LinkMonitor::startFallback(const Mac& peer, uint32_t now) {
     f.steps = steps;
     f.index = 0;
     f.failures = 0;
+    f.confirmFailures = 0;
     f.pingInFlight = false;
-    f.confirming = false;
+    f.phase = Fallback::Phase::Search;
     f.nextPingAt = now;
     host_.linkEvent(Event::FallbackStarted, peer, current, f.ladder[0]);
     host_.setTxPower(f.ladder[0]);
@@ -147,26 +149,54 @@ void LinkMonitor::onFallbackPing(Status status) {
     if (!f.active) return;
     f.pingInFlight = false;
     uint32_t now = engine_.now();
-    if (f.confirming) {
-        // A lower power worked; does the original power work again too? Then the
-        // peer was briefly away (rebooting, other channel), not our transmitter.
-        f.confirming = false;
-        f.active = false;
-        if (Health* h = health(f.peer)) h->failures = 0;
+    if (f.phase == Fallback::Phase::Confirm) {
+        // A lower power worked; does the original power work again too? Then
+        // the peer was briefly away (rebooting, other channel), not our
+        // transmitter.
         if (status == Status::Ok) {
+            f.phase = Fallback::Phase::Search;
+            f.active = false;
+            if (Health* h = health(f.peer)) h->failures = 0;
             host_.linkEvent(Event::PowerKept, f.peer, f.original, f.original);
             return;
         }
+        // One failure proves nothing (a collision, a flaky peer): the
+        // original power has to fail kConfirmFailures times in a row before
+        // the search concludes on it.
+        if (++f.confirmFailures < kConfirmFailures) {
+            f.nextPingAt = now + kRetryMs;
+            return;
+        }
+        // It keeps failing. Before blaming this board's supply, check that
+        // the lower power still works: a peer whose receiver is broken, or a
+        // stranger, may have acked the search once by chance (gledopto-d,
+        // 2026-12-07). One chance ack proves nothing either.
+        f.phase = Fallback::Phase::Recheck;
         host_.setTxPower(f.ladder[f.index]);
-        // The search proved the supply: the original power fails and this
-        // lower one works. Report the one-way link with its cause, then the
-        // drop it justifies.
-        host_.linkEvent(Event::OneWay, f.peer, f.original, f.ladder[f.index]);
-        host_.linkEvent(Event::PowerLowered, f.peer, f.original, host_.txPower());
+        f.nextPingAt = now;
+        return;
+    }
+    if (f.phase == Fallback::Phase::Recheck) {
+        if (status == Status::Ok) {
+            // The lower power kept working while the original kept failing:
+            // the search proved the supply. Report the one-way link with its
+            // cause, then the drop it justifies.
+            f.active = false;
+            if (Health* h = health(f.peer)) h->failures = 0;
+            host_.linkEvent(Event::OneWay, f.peer, f.original, f.ladder[f.index]);
+            host_.linkEvent(Event::PowerLowered, f.peer, f.original, host_.txPower());
+            return;
+        }
+        // The lower power fails too: the search's one success was a chance
+        // ack, nothing is proven. Back at the original power, no warning.
+        host_.setTxPower(f.original);
+        f.active = false;
+        host_.linkEvent(Event::FallbackFailed, f.peer, f.original, f.original);
         return;
     }
     if (status == Status::Ok) {
-        f.confirming = true;
+        f.phase = Fallback::Phase::Confirm;
+        f.confirmFailures = 0;
         host_.setTxPower(f.original);
         f.nextPingAt = now;
         return;
