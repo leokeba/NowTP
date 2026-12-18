@@ -73,6 +73,12 @@ public:
     static constexpr size_t kMaxHeader = 200;
     static constexpr size_t kMaxOutgoing = 4;
     static constexpr size_t kMaxIncoming = 4;
+    /// Total bytes a stream may claim. Streams carry firmware images and
+    /// files, so this is past any real image; send() refuses a larger size
+    /// with TooLarge, and an offer beyond it is refused, since its one small
+    /// valid chunk every <30 s would keep an incoming slot alive forever
+    /// (each data frame refreshes lastActivity) and starve other peers.
+    static constexpr size_t kMaxStreamSize = 16 * 1024 * 1024;
     /// A receiver gives up on a sender silent for this long.
     static constexpr uint32_t kIdleTimeoutMs = 30000;
 

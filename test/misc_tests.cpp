@@ -454,7 +454,7 @@ TEST(stream_offer_chunk_near_2pow32) {
 // of the four incoming slots forever by sending one small valid chunk every
 // <30 s — each data frame refreshes lastActivity, so the idle timeout never
 // fires, and new streams from other peers got rejected busy. The offer is now
-// refused when its size is beyond the cap (kMaxStreamSize, stream.cpp).
+// refused when its size is beyond the cap (kMaxStreamSize, stream.h).
 TEST(stream_offer_oversized_size_is_refused) {
     StreamRig rig;
     size_t a = rig.add(), b = rig.add();
@@ -588,7 +588,7 @@ TEST(stream_idle_timeout_ignores_invalid_chunks) {
 
 // The counterpart of the offer cap, on the sending side: send() validated
 // chunkSize against maxMessageSize but never size against the stream cap
-// (kMaxStreamSize, stream.cpp), so a local app could queue an offer any
+// (kMaxStreamSize, stream.h), so a local app could queue an offer any
 // receiver now refuses — an outgoing slot plus up to 5 offer retries spent
 // on a doomed stream. send() must refuse size > kMaxStreamSize with
 // TooLarge, and the cap is inclusive: exactly kMaxStreamSize still queues.
@@ -600,8 +600,7 @@ TEST(stream_send_beyond_the_size_cap_is_refused) {
         memcpy(buf, data.data() + offset, n);
         return true;
     };
-    // kMaxStreamSize (stream.cpp) is private to the library.
-    const uint32_t kCap = 16 * 1024 * 1024;
+    const uint32_t kCap = static_cast<uint32_t>(Streams::kMaxStreamSize);
     CHECK(rig.st[a]->send(rig.net.mac(b), kCap + 1, reader, nullptr, StreamOptions(), rig.net.now()) ==
           Status::TooLarge);
     rig.net.run(10);  // time for an offer to go out, had one been queued

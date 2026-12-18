@@ -14,11 +14,6 @@ namespace {
 constexpr size_t kDataHeader = 9;       // type, id, offset
 constexpr size_t kOfferFixed = 15;      // type, id, size, chunk, topic, window
 constexpr size_t kMaxHeldBytes = 64 * 1024;
-// Total bytes an offered stream may claim. Streams carry firmware images and
-// files, so this is past any real image; an offer beyond it is refused, since
-// its one small valid chunk every <30 s would keep an incoming slot alive
-// forever (each data frame refreshes lastActivity) and starve other peers.
-constexpr size_t kMaxStreamSize = 16 * 1024 * 1024;
 // A reliable message can still fail, e.g. when the radio loses one frame
 // three times in a row; over a long stream that happens, so steps are retried.
 constexpr uint8_t kAttempts = 5;
@@ -46,6 +41,7 @@ SendOptions reliableWithin(uint32_t timeoutMs) {
 constexpr size_t Streams::kMaxHeader;
 constexpr size_t Streams::kMaxOutgoing;
 constexpr size_t Streams::kMaxIncoming;
+constexpr size_t Streams::kMaxStreamSize;
 constexpr uint32_t Streams::kIdleTimeoutMs;
 
 struct Streams::Out {
