@@ -35,8 +35,30 @@ static int case_sha256_len_zero() {
     return 0;
 }
 
+// Scenario: hmacSha256(key, 0, data, len, out) — the empty-key path of the
+// HMAC constructor: keyLen 0 takes neither the hash branch (keyLen > 64) nor
+// the copy branch (keyLen > 0), so k stays all zero from its memset and the
+// RFC 2104 zero-padded key applies. The key bytes must not be read (the
+// pointer is passed with length 0). Reference: an explicit 64-byte zero key
+// gives the same digest.
+static int case_hmac_key_len_zero() {
+    const uint8_t key[8] = {0x0b};
+    const uint8_t data[16] = {0xcd};
+    const uint8_t zeroKey[64] = {0};  // RFC 2104 pads a shorter key with zeros to the block size
+    uint8_t out[nowtp::crypto::kSha256Size];
+    uint8_t want[nowtp::crypto::kSha256Size];
+    nowtp::crypto::hmacSha256(zeroKey, sizeof(zeroKey), data, sizeof(data), want);
+    nowtp::crypto::hmacSha256(key, 0, data, sizeof(data), out);
+    if (std::memcmp(out, want, sizeof(out)) != 0) {
+        std::printf("FAIL: hmacSha256(key, 0) != HMAC with an explicit zero key\n");
+        return 1;
+    }
+    return 0;
+}
+
 int main() {
     if (case_sha256_len_zero() != 0) return 1;
+    if (case_hmac_key_len_zero() != 0) return 1;
     std::printf("ok\n");
     return 0;
 }
