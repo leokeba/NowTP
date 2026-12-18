@@ -130,8 +130,9 @@ jobs:
   # a cleanup of the old findings going first.
   #
   # The baseline is that review's 10 findings - all triaged, none a bug -
-  # plus the second stream.cpp widening e2952f7 added (kMaxStreamSize, the
-  # same check on the same file). Entries are file:check, stable under line
+  # plus the stream.cpp widening e2952f7 added; its kMaxStreamSize entry
+  # was trimmed on 2026-12-17 when the constant moved to stream.h, which
+  # the job does not check. Entries are file:check, stable under line
   # shifts; an entry that no longer fires is a warning, not a failure, so
   # fixing one should not need a workflow edit, but the list should be
   # trimmed then. espnow_transport.cpp is not in the host compile database
@@ -182,7 +183,6 @@ jobs:
           src/nowtp/crypto.cpp:bugprone-implicit-widening-of-multiplication-result
           src/nowtp/diagnostics.cpp:performance-inefficient-vector-operation
           src/nowtp/engine.cpp:clang-analyzer-deadcode.DeadStores
-          src/nowtp/stream.cpp:bugprone-implicit-widening-of-multiplication-result
           src/nowtp/stream.cpp:bugprone-implicit-widening-of-multiplication-result
           BASELINE
           LC_ALL=C sort -o tidy-baseline.txt tidy-baseline.txt
