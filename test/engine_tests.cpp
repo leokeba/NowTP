@@ -45,6 +45,7 @@ struct MonitorRig : LinkMonitor::Host {
     std::unique_ptr<LinkMonitor> monitor;
     std::vector<std::pair<LinkMonitor::Event, float>> events;  // with toDbm
     bool aTalks = false;  // a sends b a message every 100 ms
+    bool bAnnounces = true;  // b sends its announcement every 300 ms
     size_t framesToB = 0;  // frames a put on the wire toward b, however they fare
     uint32_t nextBeacon = 0, nextTalk = 0;
 
@@ -60,14 +61,14 @@ struct MonitorRig : LinkMonitor::Host {
                                           [this](Deadline& d) { monitor->nextTick(d); }, a));
         net.tickers.push_back(sim::Ticker([this](uint32_t now) { traffic(now); },
                                           [this](Deadline& d) {
-                                              d.at(nextBeacon);
+                                              if (bAnnounces) d.at(nextBeacon);
                                               if (aTalks) d.at(nextTalk);
                                           }));
         nextBeacon = nextTalk = net.now();
     }
     void traffic(uint32_t now) {
         static const uint8_t hello[4] = {1, 2, 3, 4};
-        if (static_cast<int32_t>(now - nextBeacon) >= 0) {
+        if (bAnnounces && static_cast<int32_t>(now - nextBeacon) >= 0) {
             net.engine(b).send(Mac::broadcast(), 1, hello, sizeof(hello), SendOptions(), nullptr, now);
             nextBeacon = now + 300;
         }
@@ -820,6 +821,36 @@ TEST(dead_peer_throttle_lifts_when_it_answers_again) {
                                rig.net.now());
     CHECK(rig.net.runUntil([&] { return out.done; }, 10000));
     CHECK(out.status == Status::Ok);
+}
+
+// A dead peer that goes silent long enough to be Found again gets a fresh
+// chance: Discovery only Founds a first announcement or one after a Lost, so
+// found() of a dead peer means it was silent — the dead mark and the engine's
+// throttle lift and the check pings go out at once. A dead peer still being
+// heard is not Found again; its check pings are skipped.
+TEST(dead_peer_re_found_after_silence_gets_a_fresh_chance) {
+    MonitorRig rig;
+    size_t dead = rig.b;
+    rig.net.linkModel = [dead](size_t from, size_t to, PhyRate, float) {
+        return from != dead && to == dead ? 1.0 : 0.0;
+    };
+    rig.aTalks = true;
+    CHECK(rig.net.runUntil([&] { return rig.count(LinkMonitor::Event::FallbackFailed) > 0; }, 30000));
+    rig.aTalks = false;  // from here on only the monitor's own pings go from a
+    rig.net.run(1000);   // let the last search ping's failure reports land
+    rig.framesToB = 0;
+    // Still being heard (b announces every 300 ms): found() skips the dead
+    // peer — no check pings while it is dead and recent.
+    rig.monitor->found(rig.net.mac(rig.b), rig.net.now());
+    rig.net.run(5000);
+    CHECK_EQ(rig.framesToB, 0u);
+    // b goes silent; past Discovery's peer timeout it would be Lost, and Found
+    // again on its next announcement: the fresh chance lifts the dead mark and
+    // the throttle, and the check pings go out at once.
+    rig.bAnnounces = false;
+    rig.net.run(8000);
+    rig.monitor->found(rig.net.mac(rig.b), rig.net.now());
+    CHECK(rig.net.runUntil([&] { return rig.framesToB > 0; }, 2000));
 }
 
 // The health table holds 20 peers; a 21st heard evicts the one heard least

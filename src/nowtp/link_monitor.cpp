@@ -17,6 +17,11 @@ constexpr uint8_t kCheckPings = 3;
 constexpr uint32_t kCheckSpacingMs = 200;
 constexpr uint32_t kRetryMs = 50;
 constexpr uint8_t kConfirmFailures = 3;  // original-power failures in a row before the search concludes on them
+// A dead peer Found again after this much silence gets a fresh chance:
+// Discovery's peerTimeoutMs default (discovery.h), so a Found of a peer that
+// was Lost means at least this much silence. A shorter peerTimeoutMs setting
+// only delays the fresh chance; the throttle's window probes meanwhile.
+constexpr uint32_t kDeadSilenceMs = 7000;
 
 }  // namespace
 
@@ -101,6 +106,16 @@ void LinkMonitor::sent(const Mac& peer, bool delivered, uint32_t now) {
 
 void LinkMonitor::found(const Mac& peer, uint32_t now) {
     if (!powerFallback_ || checkCount_ == kMaxChecks) return;
+    if (Health* h = health(peer)) {
+        if (h->dead) {
+            if (static_cast<int32_t>(now - h->lastHeardMs) < static_cast<int32_t>(kDeadSilenceMs)) return;
+            // Silent long enough to be Found again (Discovery only Founds a
+            // first announcement or one after a Lost): a fresh chance — lift
+            // the dead mark and the engine's throttle, and check it again.
+            h->dead = false;
+            engine_.unthrottle(peer);
+        }
+    }
     Check c = {nextCheckId_++, peer, kCheckPings, false, now};
     checks_[checkCount_++] = c;
 }
