@@ -43,3 +43,11 @@ mkdir -p ../build-fuzz/corpus
 ```
 
 `-fork=N -ignore_crashes=1` runs N workers and keeps going after a crash. A crash leaves `crash-<sha1>` in the current directory (or `-artifact_prefix`); `fuzz_frames crash-<sha1>` replays it. Each crash found becomes a host test in `test/test_main.cpp` with its fix.
+
+## Nightly
+
+`.github/workflows/fuzz-nightly.yml` runs `fuzz_frames` for 18 minutes a day (`-fork=4`, `-max_total_time=1080`) on the seeds above plus the corpus the previous nights grew: `build/corpus` is restored from the Actions cache and saved again after the run, and uploaded as an artifact every night, so every input libFuzzer keeps as interesting carries over. The committed seeds are always the base — a cache miss starts over from them.
+
+A crash fails the job and leaves `crash-<sha1>` (or `timeout-<sha1>`) in the run's artifacts: replay it and turn it into a host test in `test/test_main.cpp` with its fix, as above. The job does not pass `-ignore_crashes`: one crash a night is enough to act on, and a green night means the run found none.
+
+After the run the job replays every corpus input once with `NOWTP_FUZZ_VERBOSE=1` and counts the states the inputs reach — streams in and out, progress mid-transfer, time sync rounds, verified epochs, diagnostics procedures, pairings — the protocol-level coverage counters, next to libFuzzer's own `cov:` counters in the run's log. The 60 s `fuzz-smoke` job in `ci.yml` stays the per-push check.

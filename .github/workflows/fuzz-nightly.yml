@@ -1,0 +1,108 @@
+name: Fuzz nightly
+
+# The long fuzz run (test/fuzz/README.md): 18 min a day with -fork=4, on the
+# committed seeds (test/fuzz/seeds.py) plus the corpus the previous nights
+# grew. Every input libFuzzer keeps as interesting lands in build/corpus; the
+# Actions cache carries it to the next night and the artifact keeps a copy, so
+# a cache miss only costs the run its head start (the seeds are always the
+# base). A crash fails the job and leaves crash-<sha1> (or timeout-<sha1>) in
+# the run's artifacts: replay it with
+#   ./build/test/fuzz/fuzz_frames <artifact>
+# and turn it into a host test in test/test_main.cpp with its fix, as the
+# README says. The job deliberately does not pass -ignore_crashes: one crash a
+# night is enough to act on, and a green night means the run found none.
+#
+# The 60 s fuzz-smoke job in ci.yml stays the per-push check; this is the one
+# that grows the corpus and reaches the states a short run does not (a stream
+# walked mid-transfer, time sync rounds, verified epochs). After the run it
+# replays every corpus input once with NOWTP_FUZZ_VERBOSE=1 and counts the
+# states the inputs reach — the protocol-level coverage counters; libFuzzer's
+# own cov: counters are in the run's log.
+
+on:
+  schedule:
+    - cron: '23 4 * * *' # nightly, off the hour
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-nightly
+  cancel-in-progress: false
+
+jobs:
+  fuzz-frames:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the harnesses (clang, ASan + UBSan)
+        run: |
+          cmake -S . -B build \
+                -DNOWTP_FUZZ=ON -DNOWTP_BUILD_TESTS=OFF \
+                -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_CXX_FLAGS=-O1
+          cmake --build build -j
+      - name: Seeds
+        run: python3 test/fuzz/seeds.py build/seeds
+      # The corpus the previous nights grew. A miss (first run, eviction)
+      # starts from the seeds alone; the cache is saved again afterwards.
+      - name: Restore the corpus
+        uses: actions/cache@v4
+        with:
+          path: build/corpus
+          key: fuzz-corpus-${{ github.run_id }}
+          restore-keys: fuzz-corpus-
+      - name: Fuzz for 18 min (fork=4) on the seeds and the corpus
+        run: |
+          mkdir -p build/corpus build/artifacts
+          ./build/test/fuzz/fuzz_frames -max_len=4096 -fork=4 -timeout=300 \
+                -max_total_time=1080 -print_final_stats=1 \
+                -artifact_prefix=build/artifacts/ \
+                build/corpus build/seeds/frames
+      # What the corpus reaches: every input once, verbose. The report goes to
+      # its own file so the summary below can count it even when this step
+      # fails (a replay crash on a green run would mean the run itself was not
+      # deterministic, which is worth seeing red).
+      - name: Replay the corpus
+        if: always() && hashFiles('build/test/fuzz/fuzz_frames') != ''
+        run: |
+          mapfile -t files < <(find build/corpus build/seeds/frames -type f 2>/dev/null | sort)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "no corpus files to replay"
+            exit 0
+          fi
+          echo "replaying ${#files[@]} inputs"
+          NOWTP_FUZZ_VERBOSE=1 ./build/test/fuzz/fuzz_frames "${files[@]}" \
+            2> build/corpus-report.txt
+      - name: What the corpus reaches
+        if: always()
+        run: |
+          if [ ! -f build/corpus-report.txt ]; then
+            echo "no corpus report"
+            exit 0
+          fi
+          echo "inputs replayed: $(grep -ac '^fuzz_frames:' build/corpus-report.txt)"
+          while IFS='|' read -r label pattern; do
+            printf '%-32s %s\n' "$label" "$(grep -cE "$pattern" build/corpus-report.txt || true)"
+          done <<'STATES'
+          inputs with a stream in|streams in [1-9]
+          inputs with a stream out| out [1-9]
+          inputs mid-stream (progress)| progress [1-9]
+          inputs with time rounds| rounds [1-9]
+          inputs with verified epochs| verified [1-9]
+          inputs that ran diag procedures| diag procs [1-9]
+          inputs that paired| pairing Ok
+          STATES
+      - name: Upload the crash artifacts
+        if: always() && hashFiles('build/artifacts/*') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts-${{ github.run_id }}
+          path: build/artifacts/
+      - name: Upload the corpus
+        if: always() && hashFiles('build/corpus/*') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-corpus-${{ github.run_id }}
+          path: build/corpus/
