@@ -416,6 +416,56 @@ TEST(channel_sweep_fails_where_an_access_point_fixes_the_channel) {
     CHECK_EQ(rig.fol[node]->lastSweep().sequence, 0u);
 }
 
+// The sweep twin of channel_search_pauses_while_the_station_joins: a Busiest
+// sweep paused mid-join completes and hears the anchors. The LinkError
+// deferral in step() (channel.cpp:378-388, retried by tick() :529-534) also
+// covers a full sweep (full_): a step refused mid-sweep pauses it, and
+// record() (tick, :536) and endSweep() (:481) run when the join ends. Before
+// the deferral a sweep started mid-join skipped every refused channel and
+// endSweep() settled on the origin with an empty report (lastSweep().nodes
+// empty, complete true).
+//
+// Scenario: a Busiest+findAnchor node on 8 (preferred 8, so no boot sweep),
+// anchors on 4 and 9, one node each. sweep() starts while the station joins
+// (radio.joining = true): the sweep waits on the refused channel instead of
+// skipping. ~300 ms later it is still sweeping with an empty report. The join
+// ends: the sweep runs, records the anchor on each of 4 and 9, and settles on
+// the busiest channel.
+TEST(channel_sweep_pauses_while_the_station_joins) {
+    FollowRig rig;
+    ChannelConfig cc;
+    cc.findAnchor = true;
+    cc.pick = ChannelPick::Busiest;
+    cc.preferred = 8;  // equal to the origin: no boot sweep (sweepDue_), this one is explicit
+    cc.dwellMs = 100;
+    rig.add(4, true);  // anchors, one node each on 4 and 9
+    rig.add(9, true);
+    size_t node = rig.add(8, false, cc);
+    rig.start();
+    rig.net.run(1000);
+    // The station joins: every setChannel is refused (LinkError, as the
+    // driver refuses while it scans or connects).
+    rig.net.node(node).radio.joining = true;
+    CHECK(rig.fol[node]->sweep(rig.net.now()) == Status::Ok);
+    CHECK(rig.fol[node]->sweeping());
+    // The join goes on: the sweep waits on the refused channel (retries with
+    // a widening gap) instead of skipping every channel and ending at the
+    // origin having heard nothing.
+    rig.net.run(300);
+    CHECK(rig.fol[node]->sweeping());
+    CHECK(rig.fol[node]->lastSweep().nodes.empty());
+    // The join ends: the sweep runs, records the anchor on each of 4 and 9,
+    // and settles on the busiest channel. The 1-1 tie goes to the lower
+    // channel (busiest(): most nodes, most anchors, origin, preferred, lowest).
+    rig.net.node(node).radio.joining = false;
+    CHECK(rig.net.runUntil([&] { return !rig.fol[node]->sweeping(); }, 15000));
+    const ChannelSweep& report = rig.fol[node]->lastSweep();
+    CHECK(report.complete);
+    CHECK_EQ(report.count(4), 1u);
+    CHECK_EQ(report.count(9), 1u);
+    CHECK_EQ(rig.chan(node), 4);
+}
+
 // An access point takes over the channel in the middle of a search: the next
 // step is refused, and the search ends quietly where it was.
 TEST(channel_search_ends_when_an_access_point_takes_over_mid_search) {
