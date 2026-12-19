@@ -1114,6 +1114,63 @@ TEST(timesync_a_reference_one_way_on_every_carrier_is_skipped) {
     CHECK(rig.ts[b]->status().reference != rig.ids[a]);
 }
 
+TEST(timesync_a_one_way_pair_on_a_single_wire) {
+    // FakeWire's per-node flags drop everything a node touches, both ways
+    // (silent), so a link one-way for a single pair -- a follower hears the
+    // reference's offer beacons, but every request it sends is lost -- was not
+    // expressible on one wire: the skip-interaction cases split it over the
+    // radio (linkModel) and a wire. The per-pair loss hook expresses it on one
+    // wire: packets from the follower to the reference are dropped at
+    // delivery, everything else arrives. reaches() and send() do not see the
+    // hook, so the follower's carrier still reports its sends, as on a link
+    // that receives poorly.
+    //
+    // Scenario (as timesync_a_reference_one_way_on_every_carrier_is_skipped,
+    // on the wire alone): candidates a (lowest MAC) and b on one wire. b
+    // follows a on a's offer beacons; every request b sends a is lost, so its
+    // rounds never answer: after kMaxRefFailRounds (3) unanswered rounds b
+    // skips a (for kRefSkipMs, 10 minutes) and, hearing no other reference,
+    // takes over after the takeover delay (5 s). a hears nothing from b --
+    // every b->a packet is lost, b's beacons included -- and keeps acting for
+    // itself: two time bases, as the election comments describe.
+    //
+    // The counters tell the skip's cause apart from an expired offer: b's
+    // rounds went out and were lost (lost), while a's beacons kept arriving
+    // (heard) -- the offer b skipped was heard to the end, never expired.
+    CarrierRig rig;
+    FakeWire& udp = rig.wire("udp", 1);
+    size_t a = rig.add(TimeRole::Candidate, 4000000000ull, 0), b = rig.add(TimeRole::Candidate, 1000ull, 15e-6);
+    udp.join(a, *rig.ts[a]);
+    udp.join(b, *rig.ts[b]);
+    size_t lost = 0, heard = 0;
+    udp.loss = [&](size_t from, size_t to) {
+        if (from == b && to == a) { ++lost; return true; }
+        if (from == a && to == b) ++heard;
+        return false;
+    };
+    rig.start();
+    // The candidates listen first: a (lowest MAC, no offer ahead of it) acts
+    // after the takeover delay (5 s); b waits twice that (an offer -- a's --
+    // is ahead of it). b follows a on a's acting beacon; its rounds are lost
+    // and never answer.
+    CHECK(rig.net.runUntil([&] { return rig.ts[b]->status().reference == rig.ids[a]; }, 10000));
+    CHECK(heard > 0);  // a's beacons arrived: following a needs a heard offer
+    // The failed rounds skip a and b takes over (vacant again, nothing ahead
+    // of it now: the takeover delay, 5 s).
+    CHECK(rig.net.runUntil([&] { return rig.ts[b]->isReference(); }, 20000));
+    CHECK(lost > 0);  // b's rounds went out and were lost: the skip is from failed rounds
+    CHECK(rig.ts[b]->status().reference != rig.ids[a]);
+    CHECK(rig.ts[a]->isReference());  // a hears nothing from b and keeps acting
+    // It stays: running on, a keeps beaconing (heard grows -- the skipped
+    // offer never expires on b's side) and b's beacons stay lost (lost grows).
+    size_t heardAt = heard, lostAt = lost;
+    rig.net.run(15000);
+    CHECK(rig.ts[b]->isReference());
+    CHECK(rig.ts[a]->isReference());
+    CHECK(heard > heardAt);
+    CHECK(lost > lostAt);
+}
+
 TEST(timesync_a_refused_send_retries_instead_of_failing_the_link) {
     // A carrier that refuses a send -- a status other than Ok or QueueFull,
     // e.g. LinkError because the destination is unknown -- must not hold the
