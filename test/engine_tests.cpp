@@ -794,6 +794,34 @@ TEST(never_answering_peer_throttled_to_a_periodic_recheck) {
     CHECK(out.status == Status::Ok);
 }
 
+// The dead peer starts answering again: the throttle's window lets one
+// message through, and once it is delivered the throttle is gone — the next
+// message goes out at once.
+TEST(dead_peer_throttle_lifts_when_it_answers_again) {
+    MonitorRig rig;
+    size_t dead = rig.b;
+    bool healthy = false;
+    rig.net.linkModel = [dead, &healthy](size_t from, size_t to, PhyRate, float) {
+        if (healthy) return 0.0;
+        return from != dead && to == dead ? 1.0 : 0.0;
+    };
+    rig.aTalks = true;
+    CHECK(rig.net.runUntil([&] { return rig.count(LinkMonitor::Event::FallbackFailed) > 0; }, 30000));
+    // b answers again. Nothing goes out until the throttle's window (kDeadRetryMs,
+    // 5 min): the backlog of aTalks messages times out in the queue meanwhile.
+    healthy = true;
+    rig.net.run(310000);  // past the window: its probe is delivered, lifting the throttle
+    rig.aTalks = false;
+    CHECK(rig.net.runUntil([&] { return rig.net.engine(rig.a).pendingMessages() == 0; }, 10000));
+    // The probe was delivered: the throttle is lifted, the next message goes at once.
+    Outcome out;
+    static const uint8_t data[2] = {9, 9};
+    rig.net.engine(rig.a).send(rig.net.mac(rig.b), 1, data, sizeof(data), SendOptions(), out.handler(),
+                               rig.net.now());
+    CHECK(rig.net.runUntil([&] { return out.done; }, 10000));
+    CHECK(out.status == Status::Ok);
+}
+
 // The health table holds 20 peers; a 21st heard evicts the one heard least
 // recently, which stops counting as a one-way link (it is "absent" again).
 TEST(link_monitor_health_table_wraps_around) {
