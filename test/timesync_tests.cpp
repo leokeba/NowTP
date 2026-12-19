@@ -1205,6 +1205,50 @@ TEST(timesync_a_refused_send_retries_instead_of_failing_the_link) {
     CHECK(rig.watch(f, ref, 10000) < kHopUs);
 }
 
+TEST(timesync_retries_when_no_carrier_is_usable) {
+    // A follower with a configured reference whose carriers are all left out
+    // of the order has no usable carrier: pickLink() skips every link whose
+    // rank is kUnused (timesync.cpp:238) and returns -1, and the round start
+    // retries after kFastIntervalMs (:672-673) instead of running rounds
+    // nobody can carry. The configured reference stays -- evaluate() re-adopts
+    // it every tick (:477-479) -- so the node neither drops it nor asks every
+    // second of a reference it cannot reach.
+    //
+    // reaches() is not what gates this: a carrier that does not reach the
+    // reference is still picked, demoted (pickLink's rank, :241-246), so the
+    // round goes out and fails -- the one-way cases cover that. kUnused, set
+    // by setCarrierOrder() when a carrier is left out of the order, is the
+    // way to make pickLink() return -1.
+    //
+    // Scenario (as timesync_an_excluded_carrier_stops_counting_its_offers and
+    // timesync_a_refused_send_retries_instead_of_failing_the_link, same rig):
+    // a reference and a follower on one wire, the follower configured on the
+    // reference (setReference); it syncs. Then the follower's only carrier is
+    // left out of the order (setCarrierOrder naming no carrier): nothing goes
+    // through it any more. No request may go out while no carrier is usable,
+    // and the reference stays. Back in the order: the rounds resume and the
+    // sync stays accurate.
+    CarrierRig rig;
+    FakeWire& udp = rig.wire("udp");
+    size_t ref = rig.add(TimeRole::Reference, 8000000000ull, 0), f = rig.add(TimeRole::Follow, 1234ull, 30e-6);
+    for (size_t i : {ref, f}) udp.join(i, *rig.ts[i]);
+    rig.start();
+    rig.ts[f]->setReference(rig.ids[ref], rig.net.now());
+    CHECK(rig.net.runUntil([&] { return rig.ts[f]->synced(); }, 10000));
+    // Left out of the order: nothing goes through the wire any more, and the
+    // configured reference stays.
+    CHECK_EQ(rig.ts[f]->setCarrierOrder(nullptr, 0, rig.net.now()), 0u);
+    const size_t attempts = udp.at[f]->attempts;
+    rig.net.run(5000);
+    CHECK_EQ(udp.at[f]->attempts, attempts);  // no round went out: no carrier is usable
+    CHECK(rig.ts[f]->status().reference == rig.ids[ref]);  // the reference stays
+    // Back in the order: the next round goes out and the sync stays accurate.
+    const char* order[] = {"udp"};
+    CHECK_EQ(rig.ts[f]->setCarrierOrder(order, 1, rig.net.now()), 1u);
+    CHECK(rig.net.runUntil([&] { return udp.at[f]->attempts > attempts; }, 5000));
+    CHECK(rig.watch(f, ref, 10000) < kHopUs);
+}
+
 TEST(timesync_an_excluded_carrier_stops_counting_its_offers) {
     // A carrier left out of the order goes out of the election: setCarrierOrder()
     // drops what it carried ("nothing goes through it any more"). The transport
