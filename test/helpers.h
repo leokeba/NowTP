@@ -489,6 +489,12 @@ struct FakeWire {
     std::vector<bool> unplugged;  // nothing goes in or out, and reaches() says so
     std::vector<bool> silent;     // nothing goes in or out, but reaches() doesn't say so
     std::vector<bool> refuse;     // sends come back refused (LinkError) while reaches() stays true
+    // Per-pair loss, consulted when a packet would be delivered: true drops
+    // the packet, a null hook drops nothing. reaches() and send() do not see
+    // it: the sender still hears its frame go out, as on a link that receives
+    // poorly. Broadcasts are expanded per receiver in send(), so the hook
+    // sees each pair.
+    std::function<bool(size_t from, size_t to)> loss;
     std::vector<Packet> packets;
     std::vector<Report> reports;
     size_t sentCount = 0;
@@ -534,6 +540,7 @@ struct FakeWire {
             Packet p = std::move(packets[i]);
             packets.erase(packets.begin() + static_cast<std::ptrdiff_t>(i));
             if (!open(p.from) || !open(p.to)) continue;
+            if (loss && loss(p.from, p.to)) continue;
             at[p.to]->core->received(*at[p.to], ids[p.from], p.data.data(), p.data.size(),
                                      net.node(p.to).clockUs(now));
         }
