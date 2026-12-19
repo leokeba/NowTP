@@ -116,7 +116,9 @@ public:
     /// Sends a datagram (at most TimeSync::kMaxDatagram bytes) to `device`, or
     /// to every device the carrier reaches when it is Mac::broadcast() (offer
     /// beacons only). Ok: taken; `*token` then names it in sent() reports.
-    /// QueueFull: try again shortly. Anything else: not sent.
+    /// The token must stay unique across destinations, since TimeSync matches
+    /// a sent() report by carrier and token alone. QueueFull: try again
+    /// shortly. Anything else: not sent.
     virtual Status send(const Mac& device, const uint8_t* data, size_t len, uint32_t* token) = 0;
     /// Whether `device` can be reached on this carrier now.
     virtual bool reaches(const Mac& device) const = 0;

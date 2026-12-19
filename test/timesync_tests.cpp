@@ -314,6 +314,123 @@ TEST(timesync_calibration_cancels_a_direction_delay) {
     }
 }
 
+// A fake carrier for the case below: a token counter per device, so each
+// device's nth datagram leaves with the same token — a carrier whose tokens
+// repeat across destinations (the engine's message ids never do). The
+// TimeCarrier contract (timesync.h) requires a carrier's tokens to stay unique
+// across destinations; uniqueTokens restores the contract for comparison.
+namespace {
+
+struct TokenCarrier : TimeCarrier {
+    struct Record {
+        Mac to;
+        uint32_t token;
+        std::vector<uint8_t> data;
+    };
+    struct Counter {
+        Mac device;
+        uint32_t token;
+    };
+    std::vector<Record> records;
+    bool uniqueTokens = false;
+    uint32_t next = 1;
+    std::vector<Counter> counters;
+
+    const char* name() const override { return "tokens"; }
+    Status send(const Mac& device, const uint8_t* data, size_t len, uint32_t* token) override {
+        testing::HeapExempt exempt;  // called from TimeSync
+        uint32_t t = next++;
+        if (!uniqueTokens) {
+            t = 0;
+            for (Counter& c : counters) {
+                if (c.device == device) {
+                    ++c.token;
+                    t = c.token;
+                    break;
+                }
+            }
+            if (t == 0) {
+                counters.push_back(Counter{device, static_cast<uint32_t>(1)});
+                t = 1;
+            }
+        }
+        records.push_back(Record{device, t, std::vector<uint8_t>(data, data + len)});
+        *token = t;
+        return Status::Ok;
+    }
+    bool reaches(const Mac&) const override { return true; }
+};
+
+}  // namespace
+
+// TimeSync::sent() matches a carrier's sent report by (carrier, token) alone —
+// an exchange's requestId or an answer slot's messageId; the destination never
+// enters the match. EngineTimeCarrier's observer drops the dst the engine's
+// SentObserver reports: harmless on the engine, whose message ids are unique
+// across all destinations, but the TimeCarrier contract does not promise token
+// uniqueness across destinations, and a carrier with per-destination token
+// counters would stamp sentUs on the wrong answer's slot: the requester's next
+// exchange would carry the other destination's send time, skewing its return
+// leg and the calibration built on it. The contract therefore requires a
+// carrier's tokens to stay unique across destinations (Leo, 2026-12-19:
+// document it; the matching stays). This case pins that, on both sides: the
+// same flow on a carrier that repeats tokens and one that keeps them unique.
+TEST(timesync_sent_matches_by_token_alone) {
+    for (bool uniqueTokens : {false, true}) {
+        uint64_t nowUs = 1000000;
+        uint32_t nowMs = 1000;
+        Mac self = deviceMac(0x01);
+        TimeSyncConfig tc;  // respond = true by default
+        TokenCarrier carrier;
+        carrier.uniqueTokens = uniqueTokens;
+        TimeSync responder([&nowUs] { return nowUs; }, tc, self, [&nowMs] { return nowMs; });
+        CHECK(responder.addCarrier(carrier) == Status::Ok);
+        responder.start(nowMs);  // sent() drops reports while it is not running
+
+        Mac b1 = deviceMac(0xA1), b2 = deviceMac(0xB2);
+        // type | round | index | t1: a request, its t1 echoed by the answer.
+        uint8_t req[11];
+        req[0] = 1;  // kRequest (a private TimeSync::MsgType, timesync.h)
+        req[1] = 7;  // round
+        req[2] = 3;  // index
+        memset(req + 3, 0, 8);
+        // b1 asks, then b2: each answer leaves with its device's first token —
+        // the same value when the counters run per destination.
+        responder.received(carrier, b1, req, sizeof(req), nowUs);
+        nowUs += 200;
+        nowMs += 1;
+        responder.received(carrier, b2, req, sizeof(req), nowUs);
+        CHECK_EQ(carrier.records.size(), 2u);
+        uint32_t first = carrier.records[0].token, second = carrier.records[1].token;
+        CHECK_EQ(first != second, uniqueTokens);  // the contract, or its breach
+        // Both answers go out: the first at 5000 µs, the second 4000 µs later.
+        responder.sent(carrier, first, 5000);
+        responder.sent(carrier, second, 9000);
+        // b1 asks again: its answer carries the previous answer's send time
+        // (timesync.cpp, handle()'s kRequest branch), stamped into the slot
+        // sent() matched.
+        nowUs += 300;
+        nowMs += 1;
+        responder.received(carrier, b1, req, sizeof(req), nowUs);
+        CHECK_EQ(carrier.records.size(), 3u);
+        // An answer: type | round | index | t1 | t2 | t3 | round | index |
+        // send time, 37 bytes; the send time at 29 (kResponseSize in
+        // timesync.cpp).
+        uint64_t stamped = getTime(carrier.records[2].data.data() + 29);
+        if (uniqueTokens) {
+            // Each report lands on its own slot: b1's answer carries b1's own
+            // previous answer's time.
+            CHECK_EQ(stamped, 5000u);
+        } else {
+            // b2's report matched b1's slot — the first with that token — and
+            // overwrote it: b1's answer carries b2's answer's send time, the
+            // wrong slot stamped. The sentence in timesync.h exists to keep
+            // carriers from doing this.
+            CHECK_EQ(stamped, 9000u);
+        }
+    }
+}
+
 TEST(timesync_calibration_ignores_whatever_memory_held) {
     // Its tables start empty, whatever the memory held: built over garbage, a
     // reference measures only the follower that asked.
