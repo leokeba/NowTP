@@ -142,6 +142,14 @@ Streams::In* Streams::findIn(const Mac& src, uint32_t id) {
     return nullptr;
 }
 
+size_t Streams::countIn(const Mac& src) const {
+    size_t n = 0;
+    for (const auto& i : in_) {
+        if (i->src == src) n++;
+    }
+    return n;
+}
+
 void Streams::control(const Mac& dst, uint8_t type, uint32_t id, uint8_t value, bool withValue) {
     uint8_t msg[6];
     msg[0] = type;
@@ -473,7 +481,8 @@ void Streams::handle(const Message& m) {
                 in->held = static_cast<In::Held*>(heap::allocate((window - 1u) * sizeof(In::Held)));
                 if (!in->held) in.reset();
             }
-            if (in_.size() >= kMaxIncoming || !in || !heap::fits(headerLen + 2 * kCallbackBytes)) {
+            if (in_.size() >= kMaxIncoming || countIn(m.src) >= kMaxRxStreamsPerSender || !in ||
+                !heap::fits(headerLen + 2 * kCallbackBytes)) {
                 control(m.src, kReject, id, kBusy, true);
                 return;
             }
@@ -495,7 +504,8 @@ void Streams::handle(const Message& m) {
                 return;
             }
             // The acceptor re-entered, or another task called in meanwhile.
-            if (!running_ || in_.size() >= kMaxIncoming || findIn(m.src, id)) {
+            if (!running_ || in_.size() >= kMaxIncoming || countIn(m.src) >= kMaxRxStreamsPerSender ||
+                findIn(m.src, id)) {
                 control(m.src, kReject, id, kBusy, true);
                 if (sink.done) {
                     GateScope open(engine_.callbackGate());

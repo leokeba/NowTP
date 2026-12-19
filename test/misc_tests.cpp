@@ -518,6 +518,83 @@ TEST(stream_offer_oversized_size_is_refused) {
     CHECK(r.data.empty());
 }
 
+// One peer cannot take all four incoming slots: an offer from a peer already
+// holding the per-sender maximum (kMaxRxStreamsPerSender, types.h, mirroring
+// Config::maxRxMessagesPerSender for engine reassembly) is refused busy, while
+// an offer from another peer still gets through. Before the fix both gates in
+// Streams::handle's kOffer case counted the total only
+// (in_.size() >= kMaxIncoming), so one peer could open four streams (distinct
+// ids) and hold every slot: the idle timeout fires only after 30 s of silence,
+// and new streams from other peers got rejected busy without any oversized size.
+//
+// Scenario (StreamRig, three nodes):
+//   a injects two valid offers (distinct ids, chunk 64, window 1, size within
+//     the cap) at c: both accepted, incoming() == 2.
+//   a injects a third offer: must be refused kReject/kBusy.
+//   b injects an offer: still accepted, incoming() == 3 — below kMaxIncoming,
+//     so the total cap must not interfere.
+// Fails before the fix: a's third offer is accepted (incoming() == 3).
+TEST(stream_one_peer_cannot_take_all_incoming_slots) {
+    StreamRig rig;
+    size_t a = rig.add(), b = rig.add(), c = rig.add();
+    Received& r = rig.receiver();
+    rig.st[c]->onIncoming(collectInto(r));
+
+    auto frameOf = [](uint16_t messageId, const std::vector<uint8_t>& payload) {
+        wire::Header h;
+        h.port = kStreamPort;
+        h.messageId = messageId;
+        std::vector<uint8_t> f(wire::kCommonHeaderSize + payload.size());
+        size_t off = wire::encodeHeader(h, f.data());
+        memcpy(f.data() + off, payload.data(), payload.size());
+        return f;
+    };
+    auto offerOf = [](uint32_t id) {
+        std::vector<uint8_t> offer(15);
+        offer[0] = 1;  // kOffer
+        wire::putU32(offer.data() + 1, id);
+        wire::putU32(offer.data() + 5, 1000);  // size: within the cap
+        wire::putU32(offer.data() + 9, 64);    // chunk: valid
+        offer[14] = 1;                         // window: valid
+        return offer;
+    };
+    auto rejectsFromC = [&](uint8_t* reasonOut) {
+        int n = 0;
+        for (const sim::Frame& f : rig.net.log) {
+            if (f.from != c) continue;
+            wire::Header h;
+            size_t off;
+            if (!wire::decodeHeader(f.data.data(), f.data.size(), h, off)) continue;
+            if (h.port == kStreamPort && f.data[off] == 3) {  // kReject
+                n++;
+                if (reasonOut) *reasonOut = f.data[off + 5];
+            }
+        }
+        return n;
+    };
+
+    // a holds two slots: both offers accepted.
+    rig.net.inject(c, rig.net.mac(a), frameOf(9, offerOf(0x61)));
+    rig.net.inject(c, rig.net.mac(a), frameOf(10, offerOf(0x62)));
+    rig.net.run(2);
+    CHECK_EQ(rig.st[c]->incoming(), 2u);
+
+    // a's third offer: over the per-sender cap even though slots remain
+    // (2 < kMaxIncoming 4), so it must be refused busy — before the fix it is
+    // accepted and holds a third slot.
+    rig.net.inject(c, rig.net.mac(a), frameOf(11, offerOf(0x63)));
+    rig.net.run(2);
+    uint8_t reason = 0;
+    CHECK_EQ(rejectsFromC(&reason), 1);
+    CHECK_EQ(reason, 2);  // kBusy
+    CHECK_EQ(rig.st[c]->incoming(), 2u);
+
+    // A fresh sender still gets through: the total cap (4) is not reached.
+    rig.net.inject(c, rig.net.mac(b), frameOf(12, offerOf(0x64)));
+    rig.net.run(2);
+    CHECK_EQ(rig.st[c]->incoming(), 3u);
+}
+
 // The size cap (e2952f7) stopped absurd offers, but an accepted stream's slot
 // survived anyway: the kData case refreshes lastActivity before its validity
 // check (stream.cpp), so empty, oversized or stale chunks — frames the

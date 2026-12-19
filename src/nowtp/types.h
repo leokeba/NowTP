@@ -168,6 +168,12 @@ struct Config {
     uint32_t recentTtlMs = 5000;
 };
 
+/// Incoming streams held at once per sender, so one peer cannot take every
+/// incoming slot with offers it keeps alive (mirrors
+/// Config::maxRxMessagesPerSender for engine reassembly). An offer beyond it
+/// is refused busy, while other senders still get through.
+constexpr size_t kMaxRxStreamsPerSender = 2;
+
 /// Counters for diagnostics.
 struct Stats {
     uint32_t framesSent = 0;

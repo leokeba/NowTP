@@ -124,6 +124,8 @@ private:
     void handle(const Message& m);
     Out* findOut(uint32_t id);
     In* findIn(const Mac& src, uint32_t id);
+    /// Incoming streams held from one sender.
+    size_t countIn(const Mac& src) const;
     Status sendOffer(uint32_t id);
     void chunkDone(uint32_t key, Status status);
     void pump(uint32_t id);
