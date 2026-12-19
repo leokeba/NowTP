@@ -1249,6 +1249,60 @@ TEST(timesync_retries_when_no_carrier_is_usable) {
     CHECK(rig.watch(f, ref, 10000) < kHopUs);
 }
 
+TEST(timesync_retries_the_round_when_the_heap_cannot_hold_it) {
+    // A round's exchanges -- samples × sizeof(Exchange) -- are allocated at
+    // the first round start; a short heap there must not break the round:
+    // the node defers it and tries again after kFastIntervalMs
+    // (timesync.cpp:678-683).
+    //
+    // Scenario: a reference and a follower on one wire, the follower
+    // configured on the reference (setReference, so it has one without a
+    // round). A heap limit one byte short of the exchanges' size is in place
+    // when the follower's first round-start tick runs: the allocation is
+    // refused (heapRefusals counts it) and holds nothing, no request goes
+    // out, the follower does not sync; with the heap free again the deferred
+    // round goes out and the sync stays accurate.
+    //
+    // The limit phase ticks the follower directly from the test thread: the
+    // rig's tickers run inside the sim's exempt scope (sim_network.h:190,
+    // 251), where heap::allocate bypasses the limit; a direct call counts.
+    const size_t before = testing::heapUsed();
+    const size_t refusals = testing::heapRefusals();
+    {
+        CarrierRig rig;
+        FakeWire& udp = rig.wire("udp");
+        size_t ref = rig.add(TimeRole::Reference, 8000000000ull, 0), f = rig.add(TimeRole::Follow, 1234ull, 30e-6);
+        for (size_t i : {ref, f}) udp.join(i, *rig.ts[i]);
+        rig.start();
+        rig.ts[f]->setReference(rig.ids[ref], rig.net.now());
+        // A round's exchanges: config_.samples (the default, 8, timesync.h:45) ×
+        // sizeof(Exchange) (private, timesync.h:250-256 -- uint32 + bool +
+        // 6 × uint64, padded to 56 bytes) = 448. One byte short of it: the
+        // rig holds everything else it needs, the round's exchanges do not.
+        constexpr size_t kExchanges = 8 * 56;
+        const size_t held = testing::heapUsed();
+        {
+            testing::HeapLimit limit(kExchanges - 1);
+            // The follower's first round-start tick, counted: the exchanges_
+            // allocation is refused and the round deferred (timesync.cpp:680-683).
+            rig.ts[f]->tick(rig.net.now());
+        }
+        CHECK_EQ(testing::heapUsed(), held);  // the refused allocation held nothing
+        CHECK(testing::heapRefusals() > refusals);  // it met the limit
+        CHECK_EQ(udp.at[f]->attempts, 0u);  // no round went out
+        CHECK(!rig.ts[f]->synced());
+        CHECK(rig.ts[f]->status().reference == rig.ids[ref]);  // the reference stays
+        // The heap frees: the deferred round goes out and the sync stays
+        // accurate.
+        CHECK(rig.net.runUntil([&] { return rig.ts[f]->synced(); }, 10000));
+        CHECK(rig.watch(f, ref, 10000) < kHopUs);
+    }
+    // The rounds' exchanges are held until the TimeSync ends -- its destructor
+    // is the only release (timesync.cpp:120-123) -- and with the rig gone the
+    // heap is back to what the test started with.
+    CHECK_EQ(testing::heapUsed(), before);
+}
+
 TEST(timesync_an_excluded_carrier_stops_counting_its_offers) {
     // A carrier left out of the order goes out of the election: setCarrierOrder()
     // drops what it carried ("nothing goes through it any more"). The transport
