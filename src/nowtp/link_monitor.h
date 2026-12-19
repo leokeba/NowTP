@@ -69,6 +69,7 @@ private:
         uint32_t lastHeardMs;
         uint16_t failures;
         bool warned;
+        bool dead;  // FallbackFailed: never answered at any power; see markDead()
     };
     struct Check {
         uint32_t id;  // the completion captures it (with `this`: nothing to allocate)
@@ -100,6 +101,7 @@ private:
     Health* health(const Mac& mac);
     Health* addHealth(const Mac& mac, uint32_t now);
     void startFallback(const Mac& peer, uint32_t now);
+    void markDead(const Mac& peer, uint32_t now);
     void sendFallbackPing(uint32_t now);
     void onFallbackPing(Status status);
     void onCheck(uint32_t id, Status status);

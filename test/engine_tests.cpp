@@ -45,13 +45,17 @@ struct MonitorRig : LinkMonitor::Host {
     std::unique_ptr<LinkMonitor> monitor;
     std::vector<std::pair<LinkMonitor::Event, float>> events;  // with toDbm
     bool aTalks = false;  // a sends b a message every 100 ms
+    size_t framesToB = 0;  // frames a put on the wire toward b, however they fare
     uint32_t nextBeacon = 0, nextTalk = 0;
 
     MonitorRig() {
         monitor.reset(new LinkMonitor(net.engine(a), *this));
         monitor->reset(true);
         net.node(a).onHeard = [this](const Mac& src) { monitor->heard(src, net.now()); };
-        net.node(a).onSent = [this](const Mac& dst, bool ok) { monitor->sent(dst, ok, net.now()); };
+        net.node(a).onSent = [this](const Mac& dst, bool ok) {
+            if (dst == net.mac(b)) framesToB++;
+            monitor->sent(dst, ok, net.now());
+        };
         net.tickers.push_back(sim::Ticker([this](uint32_t now) { monitor->tick(now); },
                                           [this](Deadline& d) { monitor->nextTick(d); }, a));
         net.tickers.push_back(sim::Ticker([this](uint32_t now) { traffic(now); },
@@ -741,6 +745,53 @@ TEST(link_monitor_does_not_lower_power_for_a_peer_that_never_acks) {
     CHECK_EQ(rig.count(LinkMonitor::Event::PowerLowered), 0u);
     CHECK_EQ(rig.count(LinkMonitor::Event::OneWay), 0u);
     CHECK(!rig.monitor->fallbackActive());
+}
+
+// A peer that never answers: every frame from a to b is lost at any power, so
+// the power search tries the whole ladder and gives up (FallbackFailed). The
+// peer is dead; from then on nothing but a small periodic re-check should go
+// to it. Count the frames a puts on the wire toward b over 10 simulated
+// minutes after FallbackFailed: they must fall to about one frame per minute.
+// Today they do not: the engine retries every new message from scratch (three
+// frames each, the backoff forgotten once the queue empties) and LinkMonitor
+// check-pings the peer on every re-Found (nine frames per cycle). The
+// brief-away peer (link_monitor_keeps_power_for_a_peer_briefly_away) must
+// still get its messages through: a peer that was merely out of range
+// recovers, and is not throttled.
+TEST(never_answering_peer_throttled_to_a_periodic_recheck) {
+    MonitorRig rig;
+    size_t dead = rig.b;
+    // Every frame from a to b is lost at any power: b never acknowledges, the
+    // search tries the whole ladder and gives up (FallbackFailed).
+    rig.net.linkModel = [dead](size_t from, size_t to, PhyRate, float) {
+        return from != dead && to == dead ? 1.0 : 0.0;
+    };
+    rig.aTalks = true;
+    CHECK(rig.net.runUntil([&] { return rig.count(LinkMonitor::Event::FallbackFailed) > 0; }, 30000));
+    const uint32_t kTenMin = 600000;
+    const size_t kMaxFrames = 10;  // about one frame per minute: the periodic re-check only
+    rig.framesToB = 0;
+    rig.net.run(kTenMin);
+    std::printf("    frames to the dead peer in 10 min: %zu\n", rig.framesToB);
+    CHECK(rig.framesToB <= kMaxFrames);
+
+    // A peer that was merely out of range still gets its messages through.
+    MonitorRig away;
+    away.aTalks = true;
+    away.net.run(1000);
+    away.net.node(away.b).online = false;
+    CHECK(away.net.runUntil([&] { return away.count(LinkMonitor::Event::FallbackStarted) > 0; }, 5000));
+    away.net.node(away.b).online = true;
+    CHECK(away.net.runUntil([&] { return !away.monitor->fallbackActive(); }, 10000));
+    CHECK_EQ(away.count(LinkMonitor::Event::PowerKept), 1u);
+    CHECK_EQ(away.count(LinkMonitor::Event::PowerLowered), 0u);
+    CHECK_EQ(away.net.node(away.a).radio.power, 20.0f);
+    Outcome out;
+    static const uint8_t data[2] = {9, 9};
+    away.net.engine(away.a).send(away.net.mac(away.b), 1, data, sizeof(data), SendOptions(), out.handler(),
+                                 away.net.now());
+    CHECK(away.net.runUntil([&] { return out.done; }, 10000));
+    CHECK(out.status == Status::Ok);
 }
 
 // The health table holds 20 peers; a 21st heard evicts the one heard least

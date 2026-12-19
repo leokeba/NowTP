@@ -38,6 +38,7 @@ constexpr size_t kAckHeaderSize = kCommonHeaderSize + 1;  // + status byte
 // served in turn would still take most of the airtime.
 constexpr uint32_t kBackoffMinMs = 50;
 constexpr uint32_t kBackoffMaxMs = 800;
+constexpr uint32_t kDeadRetryMs = 300000;  // throttle for a dead peer: at most ~1 frame/minute
 constexpr uint32_t kResealIntervalMs = 1000;  // per message (see reseal())
 
 // Message and control frame buffers (Bytes, engine.h): null on a short heap.

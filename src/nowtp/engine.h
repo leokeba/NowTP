@@ -213,6 +213,13 @@ public:
     /// Fails every outgoing message with `reason` and drops partial incoming ones.
     void cancelAll(Status reason = Status::Cancelled);
 
+    /// Throttles `dst` until `retryAt`: a peer that never answers (the
+    /// LinkMonitor's FallbackFailed) gets one frame per window instead of
+    /// every new message retrying from scratch. See Backoff; a delivered
+    /// frame lifts the throttle, `unthrottle` lifts it at once.
+    void throttle(const Mac& dst, uint32_t retryAt);
+    void unthrottle(const Mac& dst);
+
     const Config& config() const { return config_; }
     const Stats& stats() const { return stats_; }
 
@@ -277,11 +284,15 @@ private:
     };
 
     // A destination whose frames failed: served again only after `retryAt`
-    // while others have frames to send.
+    // while others have frames to send. A sticky one (a peer the LinkMonitor
+    // marked dead) is never served before `retryAt`, even when it is the only
+    // destination, and survives the queue emptying until a delivered frame or
+    // unthrottle() lifts it.
     struct Backoff {
         Mac dst;
         uint8_t failures;
         uint32_t retryAt;
+        bool sticky;
     };
 
     struct InFlight {

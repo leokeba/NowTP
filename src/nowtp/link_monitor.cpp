@@ -5,14 +5,11 @@
 #include <algorithm>
 
 #include "diagnostics.h"  // kDiagnosticsPort
+#include "engine_internal.h"  // kDeadRetryMs
 
 namespace nowtp {
 
 namespace {
-
-inline bool reached(uint32_t now, uint32_t deadline) {
-    return static_cast<int32_t>(now - deadline) >= 0;
-}
 
 const float kLadder[] = {17, 15, 13, 11, 8, 5};
 const uint8_t kPing[1] = {0};  // type 0: ignored by the receiver's diagnostics
@@ -66,7 +63,7 @@ LinkMonitor::Health* LinkMonitor::addHealth(const Mac& mac, uint32_t now) {
     } else {
         healthCount_++;
     }
-    Health fresh = {mac, now, 0, false};
+    Health fresh = {mac, now, 0, false, false};
     health_[i] = fresh;
     return &health_[i];
 }
@@ -83,6 +80,7 @@ void LinkMonitor::sent(const Mac& peer, bool delivered, uint32_t now) {
     if (!h) return;  // never heard from it: an absent peer, not a one-way link
     if (delivered) {
         h->failures = 0;
+        h->dead = false;  // it answers us again: not dead (the engine lifted its throttle itself)
         return;
     }
     if (++h->failures < kOneWayFailures) return;
@@ -105,6 +103,16 @@ void LinkMonitor::found(const Mac& peer, uint32_t now) {
     if (!powerFallback_ || checkCount_ == kMaxChecks) return;
     Check c = {nextCheckId_++, peer, kCheckPings, false, now};
     checks_[checkCount_++] = c;
+}
+
+// A peer that failed the whole ladder without answering anything: dead. Its
+// destination is throttled in the engine — every new message would otherwise
+// retry from scratch, three frames each, for a peer that answers nothing —
+// and found() skips its check pings until it acknowledges or goes silent
+// long enough to be Found again.
+void LinkMonitor::markDead(const Mac& peer, uint32_t now) {
+    if (Health* h = health(peer)) h->dead = true;
+    engine_.throttle(peer, now + kDeadRetryMs);
 }
 
 void LinkMonitor::startFallback(const Mac& peer, uint32_t now) {
@@ -192,6 +200,7 @@ void LinkMonitor::onFallbackPing(Status status) {
         host_.setTxPower(f.original);
         f.active = false;
         host_.linkEvent(Event::FallbackFailed, f.peer, f.original, f.original);
+        markDead(f.peer, now);
         return;
     }
     if (status == Status::Ok) {
@@ -214,6 +223,7 @@ void LinkMonitor::onFallbackPing(Status status) {
     host_.setTxPower(f.original);
     f.active = false;
     host_.linkEvent(Event::FallbackFailed, f.peer, f.original, f.original);
+    markDead(f.peer, now);
 }
 
 void LinkMonitor::onCheck(uint32_t id, Status status) {

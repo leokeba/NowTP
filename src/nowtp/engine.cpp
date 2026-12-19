@@ -78,11 +78,13 @@ void Engine::tick(uint32_t now) {
         ++i;
     }
 
-    // Forget a backoff once it is over and nothing is queued for its destination.
+    // Forget a backoff once it is over and nothing is queued for its
+    // destination. A sticky one (a dead peer, see throttle()) stays: the
+    // throttle outlives the queue, until a delivered frame or unthrottle().
     for (size_t i = 0; i < backoffs_.size();) {
         bool queued = false;
         for (const auto& t : tx_) queued = queued || t->dst == backoffs_[i].dst;
-        if (!queued && reached(now, backoffs_[i].retryAt)) {
+        if (!queued && reached(now, backoffs_[i].retryAt) && !backoffs_[i].sticky) {
             backoffs_.erase(backoffs_.begin() + static_cast<std::ptrdiff_t>(i));
             continue;
         }
@@ -127,7 +129,14 @@ void Engine::nextTick(Deadline& d) const {
         pending = true;
     }
     if (pending && !inflight_.active) d.at(linkBusy_ ? linkBusyUntil_ : d.now());
-    for (const Backoff& b : backoffs_) d.at(b.retryAt);  // forgotten then, if idle
+    for (const Backoff& b : backoffs_) {
+        if (b.sticky) {
+            bool queued = false;
+            for (const auto& t : tx_) queued = queued || t->dst == b.dst;
+            if (!queued) continue;  // idle: the next send wakes the engine, this need not
+        }
+        d.at(b.retryAt);  // forgotten then, if idle
+    }
     for (const auto& r : rx_) d.at(r->lastActivity + config_.rxTimeoutMs);
 }
 

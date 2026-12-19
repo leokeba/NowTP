@@ -282,7 +282,7 @@ Engine::TxMessage* Engine::nextMessage(uint32_t now) {
             break;
         }
     }
-    TxMessage* waiting = nullptr;  // in backoff; sent only if nothing else is
+    TxMessage* waiting = nullptr;  // in backoff; sent only if nothing else is, never a throttled one
     for (size_t k = 0; k < n; ++k) {
         TxMessage* t = tx_[(start + k) % n].get();
         if (!t->hasPendingFrame()) continue;
@@ -301,7 +301,7 @@ Engine::TxMessage* Engine::nextMessage(uint32_t now) {
         }
         Backoff* b = backoff(t->dst);
         if (b && !reached(now, b->retryAt)) {
-            if (!waiting) waiting = t;
+            if (!b->sticky && !waiting) waiting = t;  // a throttled peer waits even when alone
             continue;
         }
         return t;
@@ -314,6 +314,27 @@ Engine::Backoff* Engine::backoff(const Mac& dst) {
         if (b.dst == dst) return &b;
     }
     return nullptr;
+}
+
+// A destination the LinkMonitor marked dead (FallbackFailed): throttled until
+// `retryAt`, never served early even when it is the only destination, and the
+// throttle survives the queue emptying. A delivered frame lifts it (see
+// frameSent()); unthrottle() lifts it at once. The table is bounded like the
+// backoffs above; when it is full the destination goes unthrottled (rare).
+void Engine::throttle(const Mac& dst, uint32_t retryAt) {
+    if (Backoff* b = backoff(dst)) {
+        b->sticky = true;
+        b->retryAt = retryAt;
+        return;
+    }
+    if (backoffs_.size() >= backoffs_.capacity()) return;
+    Backoff fresh = {dst, 0, retryAt, true};
+    backoffs_.push_back(fresh);
+}
+
+void Engine::unthrottle(const Mac& dst) {
+    Backoff* b = backoff(dst);
+    if (b) backoffs_.erase(backoffs_.begin() + (b - backoffs_.data()));
 }
 
 // ---------------------------------------------------------------------------
@@ -350,13 +371,17 @@ void Engine::frameSent(bool delivered, uint32_t now, uint64_t sentUs) {
     if (!delivered) {
         stats_.framesFailed++;
         if (!b && backoffs_.size() < backoffs_.capacity()) {  // never grows (see tx_)
-            Backoff fresh = {tx->dst, 0, 0};
+            Backoff fresh = {tx->dst, 0, 0, false};
             backoffs_.push_back(fresh);
             b = &backoffs_.back();
         }
         if (b) {
-            if (b->failures < 8) b->failures++;
-            b->retryAt = now + std::min(kBackoffMaxMs, kBackoffMinMs << (b->failures - 1));
+            if (b->sticky) {
+                b->retryAt = now + kDeadRetryMs;  // still a dead peer: throttle again
+            } else {
+                if (b->failures < 8) b->failures++;
+                b->retryAt = now + std::min(kBackoffMaxMs, kBackoffMinMs << (b->failures - 1));
+            }
         }
         if (++tx->frameFailures > config_.frameRetries) finish(tx, Status::SendFailed);
         return;  // otherwise the same frame is still pending and goes out again
