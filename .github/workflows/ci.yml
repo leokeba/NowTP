@@ -199,12 +199,45 @@ jobs:
           fi
           echo "clang-tidy: $(wc -l < tidy-found.txt) finding(s), all within the baseline."
 
+  # Valgrind guard for crypto's degenerate-length paths, run on push:
+  # test/crypto_zero.cpp and test/hkdf_zero.cpp are docker-manual only
+  # today (commands in their headers), so nothing catches a future
+  # regression that consumes uninitialised stack. The job must run both
+  # docker commands from the headers on ubuntu-latest and fail on a
+  # nonzero exit (valgrind's --error-exitcode=9, or a harness case
+  # returning 1).
+  valgrind-crypto:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # The two commands below are the ones in the headers of
+      # test/crypto_zero.cpp and test/hkdf_zero.cpp, with <task dir>
+      # taken as the checkout ($GITHUB_WORKSPACE, mounted at the same
+      # path inside the container). A harness case returning 1, or a
+      # valgrind finding (--error-exitcode=9), fails the step.
+      - name: Valgrind crypto_zero (degenerate-length crypto paths)
+        run: |
+          docker run --rm -e GITHUB_WORKSPACE -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" debian:bookworm sh -c \
+            'apt-get update -qq && apt-get install -y -qq valgrind g++ && \
+             mkdir -p "$GITHUB_WORKSPACE/build-crypto-zero" && \
+             g++ -std=c++11 -O0 -g -I"$GITHUB_WORKSPACE/src" "$GITHUB_WORKSPACE/test/crypto_zero.cpp" \
+               "$GITHUB_WORKSPACE/src/nowtp/crypto.cpp" -o "$GITHUB_WORKSPACE/build-crypto-zero/crypto_zero" && \
+             valgrind --error-exitcode=9 --track-origins=yes "$GITHUB_WORKSPACE/build-crypto-zero/crypto_zero"'
+      - name: Valgrind hkdf_zero (hkdf with outLen 0)
+        run: |
+          docker run --rm -e GITHUB_WORKSPACE -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" debian:bookworm sh -c \
+            'apt-get update -qq && apt-get install -y -qq valgrind g++ && \
+             mkdir -p "$GITHUB_WORKSPACE/build-hkdf-zero" && \
+             g++ -std=c++11 -O0 -g -I"$GITHUB_WORKSPACE/src" "$GITHUB_WORKSPACE/test/hkdf_zero.cpp" \
+               "$GITHUB_WORKSPACE/src/nowtp/crypto.cpp" -o "$GITHUB_WORKSPACE/build-hkdf-zero/hkdf_zero" && \
+             valgrind --error-exitcode=9 --track-origins=yes "$GITHUB_WORKSPACE/build-hkdf-zero/hkdf_zero"'
+
   # Every push to main that passes becomes a release vX.Y.Z: a patch bump,
   # or more with a "Release: minor" or "Release: major" trailer in a commit
   # since the last tag. The version files are stamped in a commit only the
   # tag points at; main never gets one.
   release:
-    needs: [host-tests, host-tests-32bit, esp-idf, arduino, fuzz-smoke, lint, clang-tidy]
+    needs: [host-tests, host-tests-32bit, esp-idf, arduino, fuzz-smoke, lint, clang-tidy, valgrind-crypto]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     concurrency:
       group: release
