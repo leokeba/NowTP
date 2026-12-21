@@ -267,7 +267,11 @@ void ChannelFollower::deferMove(uint8_t channel, uint32_t now) {
 // access point — owns the radio then, and the deferred move gives way.
 void ChannelFollower::retryDeferred(uint32_t now) {
     if (deferred_ == 0) return;
-    if (pinned_ != 0 || searching_ || !free()) {
+    // Something newer — a pin, a search, an access point — owns the radio,
+    // and the deferred move gives way. A deferred pin (deferred_ == pinned_:
+    // pin() took it while the station joined) is the pin's own channel set,
+    // so it is retried, not given way to.
+    if ((pinned_ != 0 && deferred_ != pinned_) || searching_ || !free()) {
         deferred_ = 0;
         return;
     }
@@ -320,7 +324,17 @@ Status ChannelFollower::pin(uint8_t channel, uint32_t now) {
     sweepDue_ = false;
     if (channel != radio_.channel()) {
         Status st = radio_.setChannel(channel);
-        if (st != Status::Ok) return st;
+        if (st != Status::Ok) {
+            if (st != Status::LinkError) return st;
+            // The station is scanning or connecting: the driver refuses the
+            // set for now, like it refuses a move. Take the pin and defer the
+            // channel set (retryDeferred applies it once the join ends); an
+            // InvalidState or InvalidArgument will not turn into Ok on its own.
+            pinned_ = channel;
+            deferMove(channel, now);
+            okSince_ = now;
+            return Status::Ok;
+        }
         discovery_.arrived(channel, now);
     }
     pinned_ = channel;
@@ -330,6 +344,7 @@ Status ChannelFollower::pin(uint8_t channel, uint32_t now) {
 
 void ChannelFollower::unpin(uint32_t now) {
     if (pinned_ == 0) return;
+    if (deferred_ == pinned_) deferred_ = 0;  // the pin never landed: cancel it
     pinned_ = 0;
     okSince_ = now;  // search as configured, from now
     nextSearchAt_ = now;
@@ -566,8 +581,8 @@ void ChannelFollower::nextTick(Deadline& d) const {
         d.at(stepDeferAt_ != 0 ? stepDeferAt_ : stepEnd_);
         return;
     }
-    if (pinned_ != 0) return;
     if (deferred_ != 0) d.at(deferAt_);
+    if (pinned_ != 0) return;  // pinned: only a pending pin's retry can be due
     if (sweepDue_) {
         d.at(okSince_);
         return;

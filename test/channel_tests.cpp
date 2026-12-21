@@ -167,6 +167,44 @@ TEST(channel_move_deferred_while_the_station_joins) {
     CHECK(rig.disc[node]->find(rig.net.mac(anchor)) != nullptr);
 }
 
+// A pin refused while the station scans or connects (the driver refuses
+// esp_wifi_set_channel, which the transport maps to LinkError) must not be
+// dropped: the pin is taken and its channel set deferred like a move, landing
+// once the join ends. Mirrors the 2026-12-07 gledopto-c boot, where the
+// configured channel 1 against the AP on 7 hit that refusal on 23/23 restarts.
+//
+// Scenario: a node on 5. The radio refuses setChannel with LinkError while
+// the station joins (SimRadio::joining, transient — unlike disallowedChannels,
+// which is permanent). The app pins the node to 9 mid-join. The join goes on
+// for a while (retries still refused), then ends. Expected: pin() returns Ok
+// with the pin remembered but the radio still on 5, and the deferred channel
+// set lands without the app asking again — the node is on 9 and stays pinned
+// there.
+TEST(channel_pin_deferred_while_the_station_joins) {
+    FollowRig rig;
+    size_t node = rig.add(5, false);
+    rig.start();
+    rig.net.run(600);
+    CHECK_EQ(rig.chan(node), 5);
+    // The station joins: the driver refuses esp_wifi_set_channel while it
+    // scans or connects, and the transport maps that refusal to LinkError.
+    rig.net.node(node).radio.joining = true;
+    // The app pins the node to 9 mid-join: the pin is accepted.
+    CHECK(rig.fol[node]->pin(9, rig.net.now()) == Status::Ok);
+    CHECK_EQ(rig.fol[node]->pinned(), 9);  // the pin is remembered...
+    CHECK_EQ(rig.chan(node), 5);           // ...but the radio refused: not there yet
+    // The join goes on: retries are still refused and back off.
+    rig.net.run(300);
+    CHECK_EQ(rig.chan(node), 5);
+    // The join ends. The deferred pin lands without the app asking again:
+    // the node is on 9 and stays pinned there.
+    rig.net.node(node).radio.joining = false;
+    CHECK(rig.net.runUntil([&] { return rig.chan(node) == 9; }, 3000));
+    rig.net.run(1000);
+    CHECK_EQ(rig.chan(node), 9);
+    CHECK_EQ(rig.fol[node]->pinned(), 9);
+}
+
 // A search started while the station scans or connects (the driver refuses
 // esp_wifi_set_channel, which the transport maps to LinkError) must pause, not
 // give up: the refusal is transient and the join ends within seconds. Skipping

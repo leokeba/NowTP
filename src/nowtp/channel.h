@@ -145,7 +145,9 @@ public:
     /// Moves to `channel` (quietly: peers are not told) and stays there:
     /// no following, no searching, until unpin(). sweep() still works and
     /// comes back. 0 unpins. Fails with InvalidState when an access point
-    /// fixes our channel.
+    /// fixes our channel. If the station is joining and the radio refuses
+    /// the set with LinkError, the pin is taken and applied at the next
+    /// retry once the join ends, and Ok is returned before the radio moves.
     Status pin(uint8_t channel, uint32_t nowMs);
     void unpin(uint32_t nowMs);
     /// The pinned channel; 0 when following.
