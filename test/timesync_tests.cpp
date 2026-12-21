@@ -500,6 +500,42 @@ TEST(timesync_next_tick_names_beacon_deadlines) {
     CHECK_EQ(later.delay(), tc.beaconIntervalMs - 500);
 }
 
+TEST(timesync_engine_carrier_applies_its_role_to_a_later_discovery) {
+    // A TimeSync on ESP-NOW announces its role to its discovery carrier. If it
+    // starts before a discovery is attached, EngineTimeCarrier keeps the last
+    // flags and applies them when setDiscovery() supplies one
+    // (timesync.cpp:1270-1276): peers then see the acting and synced flags in
+    // its announcements.
+    // Scenario: a reference starts on an EngineTimeCarrier with no discovery,
+    // then setDiscovery() attaches a running discovery; an observer on the
+    // same simulated network sees it as the acting, synced reference.
+    CarrierRig rig;
+    size_t ref = rig.add(TimeRole::Reference, 8000000000ull, 0),
+           obs = rig.add(TimeRole::Follow, 1234ull, 30e-6);
+    DiscoveryConfig dc;
+    dc.name = "ref";
+    rig.disc[ref].reset(
+        new Discovery(rig.net.engine(ref), dc, 250, [&rig] { return static_cast<uint32_t>(rig.rng()); }));
+    EngineTimeCarrier carrier;
+    carrier.setClock([&rig] { return rig.net.now(); });
+    carrier.setDeviceIds(true);
+    CHECK(rig.ts[ref]->addCarrier(carrier) == Status::Ok);
+    rig.disc[ref]->start(rig.net.now());
+    rig.ts[ref]->start(rig.net.now());  // announces to the carrier, which has no discovery yet
+    carrier.setDiscovery(rig.disc[ref].get());
+    rig.addRadio(obs);
+    rig.disc[obs]->start(rig.net.now());
+    rig.ts[obs]->start(rig.net.now());
+    const PeerInfo* p = nullptr;
+    CHECK(rig.net.runUntil(
+        [&] {
+            p = rig.disc[obs]->find(rig.net.mac(ref));
+            return p && p->timeReference && p->timeSynced;
+        },
+        5000));
+    CHECK(p && p->timeReference && !p->timeCandidate && p->timeSynced);
+}
+
 TEST(timesync_calibration_ignores_whatever_memory_held) {
     // Its tables start empty, whatever the memory held: built over garbage, a
     // reference measures only the follower that asked.
