@@ -467,6 +467,39 @@ TEST(timesync_next_tick_names_a_candidates_takeover) {
     CHECK_EQ(d.delay(), tc.takeoverAfterMs);
 }
 
+TEST(timesync_next_tick_names_beacon_deadlines) {
+    // A carrier without discovery sends our role as offer beacons and needs a
+    // tick when what it says changes (due now, timesync.cpp:717-718) or when
+    // the next beacon is due (at nextBeaconMs, timesync.cpp:719-720).
+    // Scenario: a lone reference on a token carrier starts, nextTick() asks
+    // for a tick now to send its first beacon, tick() sends it, and nextTick()
+    // then names the beacon interval, anchored to when the beacon went out.
+    uint64_t nowUs = 1000000;
+    uint32_t nowMs = 1000;
+    Mac self = deviceMac(0x01);
+    TimeSyncConfig tc;
+    tc.role = TimeRole::Reference;
+    TokenCarrier carrier;
+    TimeSync ts([&nowUs] { return nowUs; }, tc, self, [&nowMs] { return nowMs; });
+    CHECK(ts.addCarrier(carrier) == Status::Ok);
+    ts.start(nowMs);
+    Deadline first(nowMs);
+    ts.nextTick(first);
+    CHECK(first.set());
+    CHECK_EQ(first.delay(), 0u);  // the role changed since the last beacon: send now
+    ts.tick(nowMs);
+    CHECK_EQ(carrier.records.size(), 1u);  // the offer beacon went out
+    Deadline next(nowMs);
+    ts.nextTick(next);
+    CHECK(next.set());
+    CHECK_EQ(next.delay(), tc.beaconIntervalMs);
+    nowMs += 500;
+    Deadline later(nowMs);
+    ts.nextTick(later);
+    CHECK(later.set());
+    CHECK_EQ(later.delay(), tc.beaconIntervalMs - 500);
+}
+
 TEST(timesync_calibration_ignores_whatever_memory_held) {
     // Its tables start empty, whatever the memory held: built over garbage, a
     // reference measures only the follower that asked.
