@@ -117,7 +117,7 @@ TEST(crypto_hmac_and_hkdf_vectors) {
 // value, so valgrind/MSan/cppcheck stay quiet before and after — verified
 // with the harness below and cppcheck 2.10/2.24-dev). This case pins the
 // degenerate call's observable contract: it returns and writes nothing.
-// The valgrind harness is test/hkdf_zero.cpp (docker command in its header).
+// The valgrind harness is test/crypto_zero.cpp (docker command in its header).
 TEST(crypto_hkdf_zero_length_does_not_touch_out) {
     const uint8_t salt[32] = {0x0b};
     const uint8_t ikm[32] = {0x0c};

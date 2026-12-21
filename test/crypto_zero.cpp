@@ -1,11 +1,12 @@
 // NowTP - transport protocol over ESP-NOW
 // SPDX-License-Identifier: MIT
-// valgrind harness for crypto's degenerate-length paths, extended from
-// test/hkdf_zero.cpp (the same pattern: no behaviour change, a regression
-// guard — valgrind only flags *use* of uninitialised values, so these cases
-// catch future code that consumes uninitialised stack, not the current code).
+// valgrind harness for crypto's degenerate-length paths (no behaviour
+// change, a regression guard — valgrind only flags *use* of uninitialised
+// values, so these cases catch future code that consumes uninitialised
+// stack, not the current code).
 // Cases: sha256 with len 0, hmacSha256 with keyLen 0 and with dataLen 0,
-// hkdf with saltLen 0 and with infoLen 0, Sha256::update with empty chunks.
+// hkdf with saltLen 0, with infoLen 0, and with outLen 0,
+// Sha256::update with empty chunks.
 // Run:
 //   docker run --rm -v <task dir>:<task dir> debian:bookworm sh -c \
 //     'apt-get update -qq && apt-get install -y -qq valgrind g++ && \
@@ -157,6 +158,29 @@ static int case_sha256_empty_chunks() {
     return 0;
 }
 
+// Scenario: hkdf with outLen 0 — the counter loop is skipped, so `t` in
+// hkdf is only written inside the loop and the trailing wipe(t, sizeof(t))
+// touches bytes that were never initialised. t is zero-initialised
+// (crypto.cpp), which makes the path unambiguous; no dynamic checker can
+// tell the two states apart (wipe overwrites t without consuming its
+// value, so valgrind reports 0 errors either way). The case pins the
+// observable contract: the call returns and writes nothing.
+static int case_hkdf_out_len_zero() {
+    const uint8_t salt[32] = {0x0b};
+    const uint8_t ikm[32] = {0x0c};
+    const uint8_t info[4] = {'i', 'n', 'f', 'o'};
+    uint8_t out[8];
+    std::memset(out, 0xEE, sizeof(out));
+    nowtp::crypto::hkdf(salt, sizeof(salt), ikm, sizeof(ikm), info, sizeof(info), out, 0);
+    for (size_t i = 0; i < sizeof(out); ++i) {
+        if (out[i] != 0xEE) {
+            std::printf("FAIL: hkdf(..., out, 0) wrote out[%zu] = %02x\n", i, out[i]);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int main() {
     if (case_sha256_len_zero() != 0) return 1;
     if (case_hmac_key_len_zero() != 0) return 1;
@@ -164,6 +188,7 @@ int main() {
     if (case_hkdf_salt_len_zero() != 0) return 1;
     if (case_hkdf_info_len_zero() != 0) return 1;
     if (case_sha256_empty_chunks() != 0) return 1;
+    if (case_hkdf_out_len_zero() != 0) return 1;
     std::printf("ok\n");
     return 0;
 }
