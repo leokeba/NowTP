@@ -448,6 +448,25 @@ TEST(timesync_now_falls_back_to_local_clock) {
     CHECK_EQ(ts.nowMs(), 2501u);
 }
 
+TEST(timesync_next_tick_names_a_candidates_takeover) {
+    // A candidate with no reference and no carrier yet still has a takeover
+    // due: nextTick() names vacantSince + takeoverAfterMs (timesync.cpp:704),
+    // so a poller that sleeps until nextTick() wakes and takes over on time.
+    // Scenario: a standalone candidate starts with no offers; at t0 it is
+    // vacant, and nextTick() asks for the takeover delay.
+    uint64_t nowUs = 1000000;
+    uint32_t nowMs = 1000;
+    Mac self = deviceMac(0x01);
+    TimeSyncConfig tc;
+    tc.role = TimeRole::Candidate;
+    TimeSync ts([&nowUs] { return nowUs; }, tc, self, [&nowMs] { return nowMs; });
+    ts.start(nowMs);
+    Deadline d(nowMs);
+    ts.nextTick(d);
+    CHECK(d.set());
+    CHECK_EQ(d.delay(), tc.takeoverAfterMs);
+}
+
 TEST(timesync_calibration_ignores_whatever_memory_held) {
     // Its tables start empty, whatever the memory held: built over garbage, a
     // reference measures only the follower that asked.
