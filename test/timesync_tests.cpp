@@ -431,6 +431,23 @@ TEST(timesync_sent_matches_by_token_alone) {
     }
 }
 
+TEST(timesync_now_falls_back_to_local_clock) {
+    // A standalone TimeSync (on carriers added by hand) built with a local µs
+    // Clock but no MsClock and no Engine: its nowMs() has only the µs clock to
+    // read, so it returns that clock's milliseconds (timesync.cpp:125-128).
+    // Scenario: advance the µs clock across a second boundary and check
+    // nowMs() follows it, then again after a round wall of microseconds.
+    uint64_t nowUs = 1234000;
+    Mac self = deviceMac(0x01);
+    TimeSyncConfig tc;  // respond = true by default
+    TimeSync ts([&nowUs] { return nowUs; }, tc, self);
+    CHECK_EQ(ts.nowMs(), 1234u);
+    nowUs = 2500999;
+    CHECK_EQ(ts.nowMs(), 2500u);
+    nowUs += 999;
+    CHECK_EQ(ts.nowMs(), 2501u);
+}
+
 TEST(timesync_calibration_ignores_whatever_memory_held) {
     // Its tables start empty, whatever the memory held: built over garbage, a
     // reference measures only the follower that asked.
