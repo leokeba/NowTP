@@ -344,7 +344,9 @@ Status ChannelFollower::pin(uint8_t channel, uint32_t now) {
 
 void ChannelFollower::unpin(uint32_t now) {
     if (pinned_ == 0) return;
-    if (deferred_ == pinned_) deferred_ = 0;  // the pin never landed: cancel it
+    // A pending deferred set — the pin's own, or one a pin to the current
+    // channel left behind — is cancelled: the node stays put.
+    deferred_ = 0;
     pinned_ = 0;
     okSince_ = now;  // search as configured, from now
     nextSearchAt_ = now;

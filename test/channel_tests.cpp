@@ -167,6 +167,49 @@ TEST(channel_move_deferred_while_the_station_joins) {
     CHECK(rig.disc[node]->find(rig.net.mac(anchor)) != nullptr);
 }
 
+// unpin() while a deferred channel set is pending (Leo's decision,
+// 2026-12-19): unpin cancels the pending deferred move, so the node stays
+// put. pin() to the radio's current channel skips setChannel and leaves
+// the deferred move from an earlier refusal in place; unpin() before the
+// next tick must clear it, or the deferred move lands after the join
+// even though the app unpinned.
+//
+// Scenario: a node on 5, an anchor on 7. The radio refuses setChannel
+// with LinkError while the station joins, and the anchor's announcement
+// leaks in mid-join, deferring the move to 7. The app pins the node to
+// its current channel (5) and unpins before the next tick. The join then
+// ends. Expected: the node stays on 5 — the deferred move was cancelled
+// by unpin().
+TEST(channel_unpin_cancels_pending_deferred_move) {
+    FollowRig rig;
+    size_t node = rig.add(5, false);
+    size_t anchor = rig.add(7, true);
+    rig.start();
+    rig.net.run(600);  // the anchor announces; cross-channel frames never reach the node
+    CHECK_EQ(rig.chan(node), 5);
+    CHECK_EQ(rig.chan(anchor), 7);
+    // The station joins: the driver refuses esp_wifi_set_channel while it
+    // scans or connects, and the transport maps that refusal to LinkError.
+    rig.net.node(node).radio.joining = true;
+    // The anchor's announcement leaks in mid-join (the simulation connects
+    // equal channels only): the follower's move to 7 is refused and deferred.
+    rig.leak(anchor, node);
+    rig.net.run(10);
+    CHECK_EQ(rig.chan(node), 5);  // refused: still here
+    // The app pins the node to its current channel, then unpins before the
+    // next tick: pin() to the current channel skips setChannel, so the
+    // deferred move to 7 is still pending, and unpin() must cancel it.
+    CHECK(rig.fol[node]->pin(5, rig.net.now()) == Status::Ok);
+    CHECK_EQ(rig.fol[node]->pinned(), 5);
+    rig.fol[node]->unpin(rig.net.now());
+    CHECK_EQ(rig.fol[node]->pinned(), 0);
+    // The join ends. The deferred move was cancelled, so nothing moves the
+    // node: it stays on 5, well past the deferred retry deadline.
+    rig.net.node(node).radio.joining = false;
+    rig.net.run(3000);
+    CHECK_EQ(rig.chan(node), 5);
+}
+
 // A pin refused while the station scans or connects (the driver refuses
 // esp_wifi_set_channel, which the transport maps to LinkError) must not be
 // dropped: the pin is taken and its channel set deferred like a move, landing
