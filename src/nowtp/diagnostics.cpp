@@ -25,6 +25,11 @@ constexpr size_t kMaxScanNodes = 32;  // nodes a deep discovery reports
 constexpr float kCeilingRatio = 0.8f;
 constexpr uint32_t kRetryMs = 5;  // a burst frame the send queue refused
 
+// Wrap-safe "now has reached deadline".
+inline bool reached(uint32_t now, uint32_t deadline) {
+    return static_cast<int32_t>(now - deadline) >= 0;
+}
+
 inline int8_t toQuarter(float dbm) {
     return static_cast<int8_t>(dbm * 4.0f + (dbm >= 0 ? 0.5f : -0.5f));
 }
@@ -297,6 +302,7 @@ void Diagnostics::handle(const Message& m) {
                 burst_.savedPower = radio_.txPower();
                 burst_.savedRate = radio_.broadcastRate();
                 burst_.startedAt = now_;
+                burst_.retryAt = now_;  // spent: the first refusal arms it
             }
             uint8_t out[6] = {kBurstAck, d[1], d[2], 0, static_cast<uint8_t>(toQuarter(radio_.txPowerLimit())), 0};
             reply(m.src, attempt, out, sizeof(out));
@@ -357,6 +363,7 @@ void Diagnostics::tick(uint32_t now) {
         radio_.setBroadcastRate(rate);
         burst_.stepReady = true;
         burst_.sent = burst_.completed = 0;
+        burst_.retryAt = now;  // spent: a refusal on this step arms it
     }
 
     uint8_t* frame = burst_.buffer.get() + 2 * burst_.stepCount;
@@ -372,7 +379,10 @@ void Diagnostics::tick(uint32_t now) {
                                      if (burst_.active && burst_.session == session) burst_.completed++;
                                  },
                                  now);
-        if (st != Status::Ok) break;
+        if (st != Status::Ok) {
+            if (reached(now, burst_.retryAt)) burst_.retryAt = now + kRetryMs;  // tick() retries by time
+            break;
+        }
         burst_.sent++;
     }
     if (burst_.completed >= burst_.perStep) {
@@ -390,7 +400,7 @@ void Diagnostics::nextTick(Deadline& d) const {
     if (!burst_.stepReady) {
         d.at(d.now());
     } else if (burst_.sent < burst_.perStep && burst_.sent - burst_.completed < 2) {
-        d.in(kRetryMs);
+        d.at(burst_.retryAt);  // the retry tick() armed, not "now + 5" per query
     }
 }
 

@@ -275,6 +275,10 @@ private:
         float savedPower = 0;
         PhyRate savedRate = PhyRate::Default;
         uint32_t startedAt = 0;
+        // Sticky absolute time of the retry for a frame the send queue
+        // refused: set only once the previous one has passed, so a
+        // re-query never moves it. Spent (== startedAt) until then.
+        uint32_t retryAt = 0;
     };
 
     void handle(const Message& m);

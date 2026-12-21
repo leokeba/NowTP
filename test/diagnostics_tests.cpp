@@ -695,16 +695,104 @@ TEST(diag_burst_refused_frame_deadline_is_retry) {
     f.insert(f.end(), payload.begin(), payload.end());
     rig.net.inject(b, rig.net.mac(a), f);
 
-    // The setup tick applied the step; its first frame came back QueueFull.
-    rig.net.run(10);
+    // The setup tick applied the step; its first frame came back QueueFull
+    // and armed the retry 5 ms after that tick (1 ms ago).
+    rig.net.run(2);
     CHECK(rig.net.node(b).radio.bcast == PhyRate::G54M);
     Deadline d(rig.net.now());
     rig.diag[b]->nextTick(d);
     CHECK(d.set());
-    CHECK_EQ(d.delay(), 5u);  // the retry, not "now" and not the safety net
+    CHECK_EQ(d.delay(), 4u);  // the sticky retry, not "now" and not the safety net
 
     // The queue drains; the retries then put the frames out and the burst
     // completes: radio restored, kBurstDone out (type 10), nothing due.
+    CHECK(rig.net.runUntil([&] {
+        for (const sim::Frame& fr : rig.net.log) {
+            if (fr.from == b && fr.data.size() > wire::kCommonHeaderSize + 3 &&
+                fr.data[wire::kCommonHeaderSize] == 10 /* kBurstDone */) return true;
+        }
+        return false;
+    }, 25000));
+    CHECK(rig.net.node(b).radio.bcast == PhyRate::Default);
+    CHECK(rig.net.node(b).radio.power == 20.0f);
+    // The acknowledgement was refused with the queue full, and it is never
+    // re-sent: no kBurstAck (type 5) from b at all.
+    bool ackSeen = false;
+    for (const sim::Frame& fr : rig.net.log) {
+        if (fr.from == b && fr.data.size() > wire::kCommonHeaderSize + 3 &&
+            fr.data[wire::kCommonHeaderSize] == 5 /* kBurstAck */) ackSeen = true;
+    }
+    CHECK(!ackSeen);
+    Deadline d3(rig.net.now());
+    rig.diag[b]->nextTick(d3);
+    CHECK(!d3.set());
+}
+
+// A burst whose first frame the send queue refused, driven with sparse
+// ticks only: the retry time named by nextTick() must not move on every
+// re-query while the frame is still refused, or a poller that runs only
+// what is due never ticks at the retry and the burst stalls. b's queue is
+// full at request time, so even the burst's acknowledgement is refused;
+// once the queue drains, the retries put the frames out and the burst
+// completes.
+TEST(diag_burst_refused_frame_retry_is_sticky_under_sparse_ticks) {
+    DiagRig rig;
+    rig.net.sparse = true;  // tick only what is due, as a poller would
+    size_t a = rig.add();
+    size_t b = rig.add();
+    size_t c = rig.add();
+    // b's driver holds every frame for 100 ms: the queue below stays full
+    // well past the request, and drains long before the safety net.
+    rig.net.node(b).txQueueMs = 100;
+
+    // Fill b's send queue: eight messages (its max), four per destination
+    // (the per-peer max is four).
+    std::vector<Outcome> fillers(8);
+    std::vector<uint8_t> filler(64, 9);
+    for (int i = 0; i < 8; ++i) {
+        const Mac& dst = i < 4 ? rig.net.mac(a) : rig.net.mac(c);
+        CHECK(rig.net.engine(b).send(dst, 1, filler.data(), filler.size(), reliable(), fillers[i].handler(),
+                                      rig.net.now()) == Status::Ok);
+    }
+
+    // A burst request from a: one step at 54 Mbps and 10 dBm, four frames.
+    std::vector<uint8_t> payload = {
+        4,                            // kBurstRequest (private enum)
+        7, 0,                         // session
+        0,                            // attempt
+        4,                            // perStep
+        1,                            // nSteps
+        static_cast<uint8_t>(PhyRate::G54M), 40,  // rate, power in quarter dBm (10 dBm)
+    };
+    wire::Header h;
+    h.port = kDiagnosticsPort;
+    std::vector<uint8_t> f(wire::kCommonHeaderSize);
+    wire::encodeHeader(h, f.data());
+    f.insert(f.end(), payload.begin(), payload.end());
+    rig.net.inject(b, rig.net.mac(a), f);
+
+    // The setup tick (woken by the request) applied the step; its first
+    // frame came back QueueFull. The retry is still ahead of us.
+    rig.net.run(2);
+    CHECK(rig.net.node(b).radio.bcast == PhyRate::G54M);
+    Deadline d(rig.net.now());
+    rig.diag[b]->nextTick(d);
+    CHECK(d.set());
+    CHECK(d.delay() > 0u);  // the retry, not "now" and not the safety net
+    uint32_t retryAt = rig.net.now() + d.delay();
+    // Re-querying at later times, without ticking, must not move the named
+    // retry: a relative delay would name now + 5 each time, so a poller
+    // sleeping on the named time would never wake for it.
+    for (uint32_t ahead = 1; ahead < d.delay(); ++ahead) {
+        Deadline q(rig.net.now() + ahead);
+        rig.diag[b]->nextTick(q);
+        CHECK(q.set());
+        CHECK_EQ(rig.net.now() + ahead + q.delay(), retryAt);
+    }
+
+    // With sparse ticks only, the queue drains and the retries then put
+    // the frames out: the burst completes, radio restored, kBurstDone out
+    // (type 10), nothing due.
     CHECK(rig.net.runUntil([&] {
         for (const sim::Frame& fr : rig.net.log) {
             if (fr.from == b && fr.data.size() > wire::kCommonHeaderSize + 3 &&
