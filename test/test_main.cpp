@@ -122,6 +122,10 @@ int main(int argc, char** argv) {
         std::printf("[%s] %s\n", g_currentFailed ? "FAIL" : " OK ", t.name);
         if (g_currentFailed) g_failures++;
     }
+    if (run == 0 && filter && *filter) {
+        std::printf("no case name contains \"%s\"\n", filter);
+        return 1;
+    }
     std::printf("\n%d tests, %d failed\n", run, g_failures);
     return g_failures == 0 ? 0 : 1;
 }
