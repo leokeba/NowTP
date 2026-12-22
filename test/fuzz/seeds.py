@@ -5,7 +5,8 @@ Each seed is a short scenario in the harness's input language: two
 configuration bytes, then operations (see Harness::op() in fuzz_frames.cpp).
 They reach the deeper states quickly: a verified epoch, a reassembled
 message, a time reference followed, a calibration round run, a stream offered
-and acked to its end, a stream left idle past its 30 s timeout, a pairing
+and acked to its end, a stream left idle past its 30 s timeout, an offer left
+unanswered past its deadline, a pairing
 window, diagnostics procedures answered by the peers.
 
 usage: seeds.py DIR
@@ -147,6 +148,15 @@ def seeds():
     # kMaxSimMs (fuzz_frames.cpp:50) passes 30 s so the waits run, and
     # accept() records the done Status for report() to show as Timeout.
     s["stream_idle_timeout"] = bytes([0, 0]) + message(0, STREAMS, offer) + wait(1270) * 25
+    # The outgoing twin of stream_idle_timeout: the target offers a stream,
+    # the peer acks the offer frame (after a wait, so the offer has gone
+    # out) but never answers it, so tick() finishes the offering stream
+    # with Status::Timeout at its deadline (now + timeoutMs, the 10 s
+    # default; stream.cpp:665-668). The waits total 9 * 1270 = 11430 ms,
+    # past that deadline; without the ack the engine resends the offer and
+    # the completion, not tick(), ends the stream.
+    s["stream_offer_timeout"] = bytes([0, 0]) + bytes([STREAM, 0]) + u16(300) + u16(150) + bytes([12, 0]) + \
+        wait(20) + bytes([ACK, 0, 0x00]) + u16(0) + bytes([0, 0]) + wait(1270) * 9
     # A follower asking the acting reference to measure it: a calibration
     # request (5 s interval), then stamped answers to the reference's round --
     # one request every 15 ms once the 2 s the request schedules it for is up,
