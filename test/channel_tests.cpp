@@ -547,6 +547,45 @@ TEST(channel_sweep_pauses_while_the_station_joins) {
     CHECK_EQ(rig.chan(node), 4);
 }
 
+// The sweep twin of channel_search_ends_when_an_access_point_takes_over_mid_search:
+// an access point takes over the channel in the middle of a full sweep. The
+// next step is refused (InvalidState), step() aborts the sweep instead of
+// ending it normally, and the radio stays where the access point took over.
+//
+// Scenario: a Busiest+findAnchor node on 8 (preferred 8, so no boot sweep),
+// anchors on 4 and 9, one node each. The sweep starts and dwells on a few
+// channels; then radio.channelLocked becomes true, the next setChannel is
+// refused, and the sweep aborts: lastSweep().complete is false, the report
+// is not running, and the radio does not move back.
+TEST(channel_sweep_aborts_when_an_access_point_takes_over_mid_sweep) {
+    FollowRig rig;
+    ChannelConfig cc;
+    cc.findAnchor = true;
+    cc.pick = ChannelPick::Busiest;
+    cc.preferred = 8;  // equal to the origin: no boot sweep (sweepDue_), this one is explicit
+    cc.dwellMs = 100;
+    rig.add(4, true);  // anchors, one node each on 4 and 9
+    rig.add(9, true);
+    size_t node = rig.add(8, false, cc);
+    rig.start();
+    rig.net.run(1000);
+    CHECK(rig.fol[node]->sweep(rig.net.now()) == Status::Ok);
+    CHECK(rig.fol[node]->sweeping());
+    // Let the sweep dwell on a few channels, then the access point takes
+    // over: the next setChannel is refused (InvalidState) and step() aborts
+    // the sweep instead of ending it normally.
+    rig.net.run(350);
+    CHECK(rig.fol[node]->sweeping());
+    uint8_t takeover = rig.chan(node);
+    CHECK(takeover != 8);  // it has left the origin channel
+    rig.net.node(node).radio.channelLocked = true;
+    CHECK(rig.net.runUntil([&] { return !rig.fol[node]->sweeping(); }, 10000));
+    const ChannelSweep& report = rig.fol[node]->lastSweep();
+    CHECK(!report.complete);
+    CHECK(!report.running);
+    CHECK_EQ(rig.chan(node), takeover);  // abortSweep() does not move it back
+}
+
 // An access point takes over the channel in the middle of a search: the next
 // step is refused, and the search ends quietly where it was.
 TEST(channel_search_ends_when_an_access_point_takes_over_mid_search) {
