@@ -47,7 +47,7 @@ const uint8_t kKey[16] = {0x4e, 0x6f, 0x77, 0x54, 0x50, 0x20, 0x66, 0x75,
                           0x7a, 0x7a, 0x20, 0x6b, 0x65, 0x79, 0x21, 0x21};
 constexpr uint8_t kAppPort = 1;
 constexpr size_t kPeers = 4;          // three nodes that hear the target, one that doesn't
-constexpr uint32_t kMaxSimMs = 10000;  // per input: past the protocol timers but a stream's 30 s idle limit
+constexpr uint32_t kMaxSimMs = 31000;  // per input: past a stream's 30 s idle limit (Streams::kIdleTimeoutMs)
 constexpr size_t kMaxOps = 256;
 // X25519 takes ~4 ms under the sanitizers, and each pairing message makes
 // the target (and the harness) compute one: a few per input are enough.
@@ -344,15 +344,15 @@ private:
         fprintf(stderr,
                 "fuzz_frames: %u ms, frames in %u invalid %u, messages in %u dropped %u refused %u auth-rejected %u, "
                 "reassembly refused %u | security: challenges %u answered %u verified %u replays %u forgeries %u | "
-                "peers %zu | time: synced %d reference %d rounds %u | streams in %zu out %zu progress %zu | key %d, "
-                "pairing %s, diag procs %zu, answered %zu\n",
+                "peers %zu | time: synced %d reference %d rounds %u | streams in %zu out %zu progress %zu done %s | "
+                "key %d, pairing %s, diag procs %zu, answered %zu\n",
                 elapsed(), static_cast<unsigned>(st.framesReceived), static_cast<unsigned>(st.framesInvalid),
                 static_cast<unsigned>(st.messagesReceived), static_cast<unsigned>(st.messagesDropped),
                 static_cast<unsigned>(st.messagesRefused), static_cast<unsigned>(st.authRejected),
                 static_cast<unsigned>(st.reassemblyRefused), c.challengesSent, c.challengesAnswered, c.epochsVerified,
                 c.replaysRejected, c.forgeriesRejected, disc_->peers().size(), t.synced, t.isReference, t.rounds,
-                streams_->incoming(), streams_->outgoing(), streamProgress_, sec_->enabled(), toString(pairing_),
-                diagProcedures_, diagAnswered_);
+                streams_->incoming(), streams_->outgoing(), streamProgress_, toString(streamDone_), sec_->enabled(),
+                toString(pairing_), diagProcedures_, diagAnswered_);
     }
 
     Engine& engine() { return net_.engine(target_); }
@@ -1216,7 +1216,7 @@ private:
         testing::HeapExempt own;
         if (info.topic & 1) return false;
         sink.write = [](uint32_t offset, const uint8_t*, size_t) { return (offset & 0x10000) == 0; };
-        sink.done = [](Status) {};
+        sink.done = [this](Status s) { streamDone_ = s; };  // so report() can show e.g. an idle Timeout
         return true;
     }
 
@@ -1226,7 +1226,8 @@ private:
     uint32_t start_ = net_.now();
     uint32_t rng_ = 12345;
     bool withKey_ = false;
-    Status pairing_ = Status::InvalidState;  // the last pairing procedure's outcome
+    Status pairing_ = Status::InvalidState;   // the last pairing procedure's outcome
+    Status streamDone_ = Status::InvalidState;  // the last incoming stream's done status
     size_t procedures_ = 0, pairingMessages_ = 0, diagProcedures_ = 0, diagAnswered_ = 0, streamProgress_ = 0;
     std::vector<Peer> peers_;
     std::vector<std::pair<size_t, std::vector<uint8_t>>> history_;

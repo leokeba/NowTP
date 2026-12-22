@@ -26,7 +26,7 @@ The target is one simulated node (`test/sim.h`) running the engine with discover
 
 The peers seal and tag as `Security` does, with the key the harness holds, so authenticated traffic gets past the tag checks into the replay window, the ack binding and the services behind it. What isn't covered: the ESP-NOW transport itself (platform code).
 
-`NOWTP_FUZZ_VERBOSE=1` prints, after each input, what it reached: frames and messages in, challenges and verified epochs, replays rejected, peers, time sync rounds, streams, the key, the last pairing's outcome and the diagnostics procedures run.
+`NOWTP_FUZZ_VERBOSE=1` prints, after each input, what it reached: frames and messages in, challenges and verified epochs, replays rejected, peers, time sync rounds, streams (in, out, progress, and the last incoming stream's done status), the key, the last pairing's outcome and the diagnostics procedures run.
 
 ## Running
 

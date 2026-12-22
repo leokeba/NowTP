@@ -5,8 +5,8 @@ Each seed is a short scenario in the harness's input language: two
 configuration bytes, then operations (see Harness::op() in fuzz_frames.cpp).
 They reach the deeper states quickly: a verified epoch, a reassembled
 message, a time reference followed, a calibration round run, a stream offered
-and acked to its end, a pairing window, diagnostics procedures answered by
-the peers.
+and acked to its end, a stream left idle past its 30 s timeout, a pairing
+window, diagnostics procedures answered by the peers.
 
 usage: seeds.py DIR
 """
@@ -136,6 +136,17 @@ def seeds():
     s["stream"] = bytes([0, 0]) + message(0, STREAMS, offer) + wait(20) + \
         message(0, STREAMS, bytes([4]) + u32(7) + u32(0) + bytes(400), how=0x10) + wait(20) + \
         bytes([STREAM, 1]) + u16(5000) + u16(1000) + bytes([2, 0]) + wait(20) + bytes([REFLECT, 1, 0, 1, 0, 2, 0x01, 0]) + wait(100)
+    # A stream offered to the target, then silence past the idle timeout:
+    # the fuzz twin of stream_idle_timeout_ignores_invalid_chunks
+    # (test/misc_tests.cpp:604). The offer below is the one the `stream` seed
+    # uses (topic 0, so accept() takes it, chunk 400, window 2, size 1000);
+    # the peer then sends nothing, so Streams::tick must give up with
+    # Status::Timeout at lastActivity + kIdleTimeoutMs (30000, stream.h:83).
+    # The waits total 25 * 1270 = 31750 ms, past 30 s; each wait() op
+    # carries at most 1270 ms, hence the repeats.
+    # kMaxSimMs (fuzz_frames.cpp:50) passes 30 s so the waits run, and
+    # accept() records the done Status for report() to show as Timeout.
+    s["stream_idle_timeout"] = bytes([0, 0]) + message(0, STREAMS, offer) + wait(1270) * 25
     # A follower asking the acting reference to measure it: a calibration
     # request (5 s interval), then stamped answers to the reference's round --
     # one request every 15 ms once the 2 s the request schedules it for is up,
@@ -267,15 +278,30 @@ def seeds():
     return s
 
 
+def check_idle_timeout_seed(data):
+    """The trailing WAIT ops of stream_idle_timeout must total past
+    Streams::kIdleTimeoutMs (30000, src/nowtp/stream.h:83): below it the
+    idle deadline never fires. WAIT ops are 3 bytes, [WAIT, peer, t], with
+    t < 0x80 meaning t + 1 ms and t >= 0x80 meaning 10 * (t & 0x7F) ms."""
+    total, i = 0, len(data) - 3
+    while i >= 0 and data[i] == WAIT:
+        t = data[i + 2]
+        total += 10 * (t & 0x7F) if t & 0x80 else t + 1
+        i -= 3
+    assert total > 30000, f"stream_idle_timeout waits only {total} ms"
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
+    all_seeds = seeds()
+    check_idle_timeout_seed(all_seeds["stream_idle_timeout"])
     out = os.path.join(sys.argv[1], "frames")
     os.makedirs(out, exist_ok=True)
-    for name, data in seeds().items():
+    for name, data in all_seeds.items():
         with open(os.path.join(out, name), "wb") as f:
             f.write(data)
-    print(f"frames: {len(seeds())} seeds in {out}")
+    print(f"frames: {len(all_seeds)} seeds in {out}")
 
 
 if __name__ == "__main__":
