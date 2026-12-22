@@ -154,7 +154,8 @@ def seeds():
     # with Status::Timeout at its deadline (now + timeoutMs, the 10 s
     # default; stream.cpp:665-668). The waits total 9 * 1270 = 11430 ms,
     # past that deadline; without the ack the engine resends the offer and
-    # the completion, not tick(), ends the stream.
+    # the completion, not tick(), ends the stream. Case 11 records the
+    # done Status for report() to show as Timeout.
     s["stream_offer_timeout"] = bytes([0, 0]) + bytes([STREAM, 0]) + u16(300) + u16(150) + bytes([12, 0]) + \
         wait(20) + bytes([ACK, 0, 0x00]) + u16(0) + bytes([0, 0]) + wait(1270) * 9
     # A follower asking the acting reference to measure it: a calibration
@@ -288,17 +289,32 @@ def seeds():
     return s
 
 
-def check_idle_timeout_seed(data):
-    """The trailing WAIT ops of stream_idle_timeout must total past
-    Streams::kIdleTimeoutMs (30000, src/nowtp/stream.h:83): below it the
-    idle deadline never fires. WAIT ops are 3 bytes, [WAIT, peer, t], with
-    t < 0x80 meaning t + 1 ms and t >= 0x80 meaning 10 * (t & 0x7F) ms."""
+def trailing_wait_ms(data):
+    """Total of the trailing WAIT ops, in ms. WAIT ops are 3 bytes,
+    [WAIT, peer, t], with t < 0x80 meaning t + 1 ms and t >= 0x80 meaning
+    10 * (t & 0x7F) ms."""
     total, i = 0, len(data) - 3
     while i >= 0 and data[i] == WAIT:
         t = data[i + 2]
         total += 10 * (t & 0x7F) if t & 0x80 else t + 1
         i -= 3
+    return total
+
+
+def check_idle_timeout_seed(data):
+    """The trailing WAIT ops of stream_idle_timeout must total past
+    Streams::kIdleTimeoutMs (30000, src/nowtp/stream.h:83): below it the
+    idle deadline never fires."""
+    total = trailing_wait_ms(data)
     assert total > 30000, f"stream_idle_timeout waits only {total} ms"
+
+
+def check_offer_timeout_seed(data):
+    """The trailing WAIT ops of stream_offer_timeout must total past the
+    default step deadline, Streams::kDefaultStreamTimeoutMs (10000,
+    src/nowtp/stream.h:42): below it the unanswered offer never times out."""
+    total = trailing_wait_ms(data)
+    assert total > 10000, f"stream_offer_timeout waits only {total} ms"
 
 
 def main():
@@ -306,6 +322,7 @@ def main():
         sys.exit(__doc__)
     all_seeds = seeds()
     check_idle_timeout_seed(all_seeds["stream_idle_timeout"])
+    check_offer_timeout_seed(all_seeds["stream_offer_timeout"])
     out = os.path.join(sys.argv[1], "frames")
     os.makedirs(out, exist_ok=True)
     for name, data in all_seeds.items():

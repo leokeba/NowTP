@@ -344,14 +344,15 @@ private:
         fprintf(stderr,
                 "fuzz_frames: %u ms, frames in %u invalid %u, messages in %u dropped %u refused %u auth-rejected %u, "
                 "reassembly refused %u | security: challenges %u answered %u verified %u replays %u forgeries %u | "
-                "peers %zu | time: synced %d reference %d rounds %u | streams in %zu out %zu progress %zu done %s | "
+                "peers %zu | time: synced %d reference %d rounds %u | streams in %zu out %zu progress %zu done %s out-done %s | "
                 "key %d, pairing %s, diag procs %zu, answered %zu\n",
                 elapsed(), static_cast<unsigned>(st.framesReceived), static_cast<unsigned>(st.framesInvalid),
                 static_cast<unsigned>(st.messagesReceived), static_cast<unsigned>(st.messagesDropped),
                 static_cast<unsigned>(st.messagesRefused), static_cast<unsigned>(st.authRejected),
                 static_cast<unsigned>(st.reassemblyRefused), c.challengesSent, c.challengesAnswered, c.epochsVerified,
                 c.replaysRejected, c.forgeriesRejected, disc_->peers().size(), t.synced, t.isReference, t.rounds,
-                streams_->incoming(), streams_->outgoing(), streamProgress_, toString(streamDone_), sec_->enabled(),
+                streams_->incoming(), streams_->outgoing(), streamProgress_, toString(streamDone_),
+                toString(streamOutDone_), sec_->enabled(),
                 toString(pairing_), diagProcedures_, diagAnswered_);
     }
 
@@ -621,7 +622,8 @@ private:
                                    memset(buf, static_cast<int>(offset), len);
                                    return true;
                                },
-                               StreamDone(), so, net_.now());
+                               [this](Status s) { streamOutDone_ = s; },  // so report() can show e.g. an offer Timeout
+                               so, net_.now());
                 break;
             }
             case 12: {  // a pairing window, or a pairing attempt (the peers carry on meanwhile)
@@ -1227,7 +1229,8 @@ private:
     uint32_t rng_ = 12345;
     bool withKey_ = false;
     Status pairing_ = Status::InvalidState;   // the last pairing procedure's outcome
-    Status streamDone_ = Status::InvalidState;  // the last incoming stream's done status
+    Status streamDone_ = Status::InvalidState;    // the last incoming stream's done status
+    Status streamOutDone_ = Status::InvalidState;  // the last outgoing stream's done status
     size_t procedures_ = 0, pairingMessages_ = 0, diagProcedures_ = 0, diagAnswered_ = 0, streamProgress_ = 0;
     std::vector<Peer> peers_;
     std::vector<std::pair<size_t, std::vector<uint8_t>>> history_;
