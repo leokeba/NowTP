@@ -299,10 +299,14 @@ Engine::TxMessage* Engine::nextMessage(uint32_t now) {
             t->waitedForCredit = true;
             continue;  // and the destination's later messages wait behind it
         }
-        Backoff* b = backoff(t->dst);
-        if (b && !reached(now, b->retryAt)) {
-            if (!b->sticky && !waiting) waiting = t;  // a throttled peer waits even when alone
-            continue;
+        if (Backoff* th = throttled(t->dst)) {
+            if (!reached(now, th->retryAt)) continue;  // a throttled peer waits even when alone
+        }
+        if (Backoff* b = backoff(t->dst)) {
+            if (!reached(now, b->retryAt)) {
+                if (!waiting) waiting = t;
+                continue;
+            }
         }
         return t;
     }
@@ -316,25 +320,57 @@ Engine::Backoff* Engine::backoff(const Mac& dst) {
     return nullptr;
 }
 
+Engine::Backoff* Engine::throttled(const Mac& dst) {
+    for (size_t i = 0; i < kMaxThrottles; ++i) {
+        if (throttleUsed_[i] && throttles_[i].dst == dst) return &throttles_[i];
+    }
+    return nullptr;
+}
+
+void Engine::eraseBackoff(Backoff* b) {
+    backoffs_.erase(backoffs_.begin() + (b - backoffs_.data()));
+}
+
+void Engine::eraseThrottle(Backoff* b) {
+    throttleUsed_[b - throttles_] = false;
+}
+
+void Engine::addThrottle(const Mac& dst, uint32_t retryAt) {
+    size_t slot = kMaxThrottles;  // no free slot: evict below
+    for (size_t i = 0; i < kMaxThrottles; ++i) {
+        if (!throttleUsed_[i]) {
+            slot = i;
+            break;
+        }
+        // Full: the entry whose window expires first gives way, so the
+        // most recently throttled peers keep their throttle.
+        if (slot == kMaxThrottles || static_cast<int32_t>(throttles_[i].retryAt - throttles_[slot].retryAt) < 0) {
+            slot = i;
+        }
+    }
+    throttles_[slot] = Backoff{dst, 0, retryAt};
+    throttleUsed_[slot] = true;
+}
+
 // A destination the LinkMonitor marked dead (FallbackFailed): throttled until
 // `retryAt`, never served early even when it is the only destination, and the
 // throttle survives the queue emptying. A delivered frame lifts it (see
-// frameSent()); unthrottle() lifts it at once. The table is bounded like the
-// backoffs above; when it is full the destination goes unthrottled (rare).
+// frameSent()); unthrottle() lifts it at once. Throttles live in throttles_
+// (kMaxThrottles, a fixed array), not in backoffs_, so dead peers can never
+// crowd out ordinary failure backoffs; when throttles_ is full the entry
+// whose window expires first gives way.
 void Engine::throttle(const Mac& dst, uint32_t retryAt) {
-    if (Backoff* b = backoff(dst)) {
-        b->sticky = true;
-        b->retryAt = retryAt;
+    if (Backoff* th = throttled(dst)) {
+        th->retryAt = retryAt;
         return;
     }
-    if (backoffs_.size() >= backoffs_.capacity()) return;
-    Backoff fresh = {dst, 0, retryAt, true};
-    backoffs_.push_back(fresh);
+    if (Backoff* b = backoff(dst)) eraseBackoff(b);  // promoted: one entry per destination
+    addThrottle(dst, retryAt);
 }
 
 void Engine::unthrottle(const Mac& dst) {
-    Backoff* b = backoff(dst);
-    if (b) backoffs_.erase(backoffs_.begin() + (b - backoffs_.data()));
+    if (Backoff* th = throttled(dst)) eraseThrottle(th);
+    if (Backoff* b = backoff(dst)) eraseBackoff(b);
 }
 
 // ---------------------------------------------------------------------------
@@ -368,17 +404,18 @@ void Engine::frameSent(bool delivered, uint32_t now, uint64_t sentUs) {
     if (!tx) return;  // finished (acked, superseded, timed out) while in flight
 
     Backoff* b = backoff(tx->dst);
+    Backoff* th = throttled(tx->dst);
     if (!delivered) {
         stats_.framesFailed++;
-        if (!b && backoffs_.size() < backoffs_.capacity()) {  // never grows (see tx_)
-            Backoff fresh = {tx->dst, 0, 0, false};
-            backoffs_.push_back(fresh);
-            b = &backoffs_.back();
-        }
-        if (b) {
-            if (b->sticky) {
-                b->retryAt = now + kDeadRetryMs;  // still a dead peer: throttle again
-            } else {
+        if (th) {
+            th->retryAt = now + kDeadRetryMs;  // still a dead peer: throttle again
+        } else {
+            if (!b && backoffs_.size() < backoffs_.capacity()) {  // never grows (see tx_)
+                Backoff fresh = {tx->dst, 0, 0};
+                backoffs_.push_back(fresh);
+                b = &backoffs_.back();
+            }
+            if (b) {
                 if (b->failures < 8) b->failures++;
                 b->retryAt = now + std::min(kBackoffMaxMs, kBackoffMinMs << (b->failures - 1));
             }
@@ -387,7 +424,8 @@ void Engine::frameSent(bool delivered, uint32_t now, uint64_t sentUs) {
         return;  // otherwise the same frame is still pending and goes out again
     }
 
-    if (b) backoffs_.erase(backoffs_.begin() + (b - backoffs_.data()));
+    if (b) eraseBackoff(b);
+    if (th) eraseThrottle(th);
     tx->frameFailures = 0;
     // Only once delivered: a first frame lost at the MAC level goes again at once.
     // Messages started after the receiver's word take room it didn't count.

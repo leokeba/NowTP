@@ -264,6 +264,11 @@ private:
     using Owned = heap::Owned<T>;
 
     static constexpr size_t kMaxControlFrames = 8;
+    /// Dead-peer throttles (throttle()): one per peer the LinkMonitor marked
+    /// dead, at the ESP-NOW peer-table scale, in a fixed array so they can
+    /// never crowd out the failure backoffs in backoffs_ (reserved for
+    /// maxTxMessages) or allocate on the receive path.
+    static constexpr size_t kMaxThrottles = 20;
 
     struct Control {
         Mac dst;
@@ -284,15 +289,14 @@ private:
     };
 
     // A destination whose frames failed: served again only after `retryAt`
-    // while others have frames to send. A sticky one (a peer the LinkMonitor
-    // marked dead) is never served before `retryAt`, even when it is the only
-    // destination, and survives the queue emptying until a delivered frame or
-    // unthrottle() lifts it.
+    // while others have frames to send. A dead peer (a peer the LinkMonitor
+    // marked dead) keeps its own entry in throttles_ instead: never served
+    // before `retryAt`, even when it is the only destination, and surviving
+    // the queue emptying until a delivered frame or unthrottle() lifts it.
     struct Backoff {
         Mac dst;
         uint8_t failures;
         uint32_t retryAt;
-        bool sticky;
     };
 
     struct InFlight {
@@ -308,6 +312,12 @@ private:
     void pump(uint32_t now);
     TxMessage* nextMessage(uint32_t now);
     Backoff* backoff(const Mac& dst);
+    Backoff* throttled(const Mac& dst);
+    void eraseBackoff(Backoff* b);
+    void eraseThrottle(Backoff* b);
+    /// Adds a throttle, evicting the entry whose window expires first when
+    /// throttles_ is full.
+    void addThrottle(const Mac& dst, uint32_t retryAt);
     /// True while `tx` may not start: its receiver said it has no room for it.
     /// `until` receives when that word expires.
     bool waitsForCredit(const TxMessage& tx, uint32_t now, uint32_t* until = nullptr) const;
@@ -386,7 +396,9 @@ private:
     TxMessage* doneHead_ = nullptr;  // finished messages whose handler is still to run
     TxMessage* doneTail_ = nullptr;
 
-    std::vector<Backoff> backoffs_;
+    std::vector<Backoff> backoffs_;  // failure backoffs only; throttles_ holds dead peers
+    Backoff throttles_[kMaxThrottles];  // fixed: no allocation, ever
+    bool throttleUsed_[kMaxThrottles];
     CreditBook credits_;
     Mac lastDst_{};  // destination of the last data frame, for round-robin
     InFlight inflight_;

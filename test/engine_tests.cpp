@@ -853,6 +853,106 @@ TEST(dead_peer_re_found_after_silence_gets_a_fresh_chance) {
     CHECK(rig.net.runUntil([&] { return rig.framesToB > 0; }, 2000));
 }
 
+// Eight dead peers throttled (as LinkMonitor's FallbackFailed throttles them)
+// must not fill the table that ordinary failing destinations back off in:
+// the ninth failing destination still slows to its backoff window, and a
+// ninth dead peer is still throttled. Before the sticky throttles got a
+// table of their own, both were silently dropped once maxTxMessages (8)
+// slots were held.
+TEST(sticky_throttles_do_not_starve_the_backoff_table) {
+    Config cfg;
+    cfg.frameRetries = 8;
+    cfg.sendTimeoutMs = 10000;
+    sim::Network net;
+    size_t a = net.addNode(cfg), b = net.addNode(), c = net.addNode();
+    for (size_t i = 0; i < 8; ++i) {
+        Mac dead{{0x02, 0, 0, 0, 0x40, static_cast<uint8_t>(i + 1)}};
+        net.engine(a).throttle(dead, net.now() + 300000);
+    }
+    // Per-pair loss: only a's frames to b are lost, at any power.
+    net.linkModel = [b](size_t, size_t to, PhyRate, float) { return to == b ? 1.0 : 0.0; };
+    auto framesTo = [&net](size_t dst) {
+        size_t n = 0;
+        for (const sim::Frame& f : net.log) n += f.dst == net.mac(dst);
+        return n;
+    };
+    // Keep c continuously backlogged: a backoff only delays a destination
+    // while another has frames to send, so without this traffic b would be
+    // retried at once once it is alone. The ticker refills as messages drain.
+    Inbox inbox;
+    net.engine(c).listen(1, inbox.handler());
+    auto big = pattern(8000);
+    bool keepTraffic = true;
+    net.tickers.push_back(sim::Ticker([&](uint32_t now) {
+        if (keepTraffic) {
+            net.engine(a).send(net.mac(c), 1, big.data(), big.size(), SendOptions(), nullptr, now);
+        }
+    }));
+    net.run(10);  // fill c's queue
+    static const uint8_t data[2] = {9, 9};
+    Outcome out;
+    CHECK(net.engine(a).send(net.mac(b), 1, data, sizeof(data), SendOptions(), out.handler(), net.now()) ==
+          Status::Ok);
+    net.run(1000);
+    // Backing off (50, 100, 200, ... ms after each ~100 ms failure report),
+    // not retrying every report: a handful of frames, and not finished.
+    CHECK(framesTo(b) >= 3u);
+    CHECK(framesTo(b) <= 5u);
+    CHECK(!out.done);
+    keepTraffic = false;
+    CHECK(net.runUntil([&] { return out.done; }, 10000));
+    CHECK(out.status == Status::SendFailed);
+
+    // The ninth dead peer: throttled even though it is the only destination
+    // and its link is healthy, until unthrottle() lifts it.
+    size_t cBefore = framesTo(c);  // the traffic above already went to c
+    net.engine(a).throttle(net.mac(c), net.now() + 300000);
+    Outcome probed;
+    CHECK(net.engine(a).send(net.mac(c), 1, data, sizeof(data), SendOptions(), probed.handler(), net.now()) ==
+          Status::Ok);
+    net.run(1000);
+    CHECK_EQ(framesTo(c), cBefore);
+    CHECK(!probed.done);
+    net.engine(a).unthrottle(net.mac(c));
+    CHECK(net.runUntil([&] { return probed.done; }, 10000));
+    CHECK(probed.status == Status::Ok);
+}
+
+// The throttle table itself is bounded (kMaxThrottles, the peer-table scale):
+// a 21st dead peer evicts the entry whose window expires first, rather than
+// going unthrottled itself.
+TEST(throttle_table_evicts_earliest_expiring_when_full) {
+    sim::Network net;
+    size_t a = net.addNode();
+    auto mac = [](uint8_t last) {
+        Mac m{{0x02, 0, 0, 0, 0x40, last}};
+        return m;
+    };
+    uint32_t t0 = net.now();
+    for (size_t i = 0; i < 20; ++i) {
+        net.engine(a).throttle(mac(static_cast<uint8_t>(i + 1)), t0 + static_cast<uint32_t>(1000 * (i + 1)));
+    }
+    // The 21st, with the longest window, evicts mac(1), the earliest expiry.
+    net.engine(a).throttle(mac(21), t0 + 300000);
+    auto framesTo = [&net](const Mac& dst) {
+        size_t n = 0;
+        for (const sim::Frame& f : net.log) n += f.dst == dst;
+        return n;
+    };
+    static const uint8_t data[2] = {9, 9};
+    Outcome evicted;
+    CHECK(net.engine(a).send(mac(1), 1, data, sizeof(data), SendOptions(), evicted.handler(), net.now()) ==
+          Status::Ok);
+    net.run(10);
+    CHECK_EQ(framesTo(mac(1)), 1u);
+    Outcome kept;
+    CHECK(net.engine(a).send(mac(21), 1, data, sizeof(data), SendOptions(), kept.handler(), net.now()) ==
+          Status::Ok);
+    net.run(1000);
+    CHECK_EQ(framesTo(mac(21)), 0u);
+    CHECK(!kept.done);
+}
+
 // The health table holds 20 peers; a 21st heard evicts the one heard least
 // recently, which stops counting as a one-way link (it is "absent" again).
 TEST(link_monitor_health_table_wraps_around) {

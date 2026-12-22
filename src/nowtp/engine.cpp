@@ -5,6 +5,7 @@
 namespace nowtp {
 
 constexpr size_t Engine::kMaxControlFrames;
+constexpr size_t Engine::kMaxThrottles;
 
 const char* toString(Status s) {
     switch (s) {
@@ -36,6 +37,7 @@ Engine::Engine(Link& link, const Config& config, uint16_t firstMessageId)
     tx_.reserve(config_.maxTxMessages);
     rx_.reserve(config_.maxRxMessages);
     backoffs_.reserve(config_.maxTxMessages);
+    for (size_t i = 0; i < kMaxThrottles; ++i) throttleUsed_[i] = false;
 }
 
 Engine::~Engine() {
@@ -79,12 +81,12 @@ void Engine::tick(uint32_t now) {
     }
 
     // Forget a backoff once it is over and nothing is queued for its
-    // destination. A sticky one (a dead peer, see throttle()) stays: the
+    // destination. Dead-peer throttles live in throttles_ and stay: the
     // throttle outlives the queue, until a delivered frame or unthrottle().
     for (size_t i = 0; i < backoffs_.size();) {
         bool queued = false;
         for (const auto& t : tx_) queued = queued || t->dst == backoffs_[i].dst;
-        if (!queued && reached(now, backoffs_[i].retryAt) && !backoffs_[i].sticky) {
+        if (!queued && reached(now, backoffs_[i].retryAt)) {
             backoffs_.erase(backoffs_.begin() + static_cast<std::ptrdiff_t>(i));
             continue;
         }
@@ -129,13 +131,13 @@ void Engine::nextTick(Deadline& d) const {
         pending = true;
     }
     if (pending && !inflight_.active) d.at(linkBusy_ ? linkBusyUntil_ : d.now());
-    for (const Backoff& b : backoffs_) {
-        if (b.sticky) {
-            bool queued = false;
-            for (const auto& t : tx_) queued = queued || t->dst == b.dst;
-            if (!queued) continue;  // idle: the next send wakes the engine, this need not
-        }
-        d.at(b.retryAt);  // forgotten then, if idle
+    for (const Backoff& b : backoffs_) d.at(b.retryAt);  // forgotten then, if idle
+    for (size_t i = 0; i < kMaxThrottles; ++i) {
+        if (!throttleUsed_[i]) continue;
+        bool queued = false;
+        for (const auto& t : tx_) queued = queued || t->dst == throttles_[i].dst;
+        if (!queued) continue;  // idle: the next send wakes the engine, this need not
+        d.at(throttles_[i].retryAt);
     }
     for (const auto& r : rx_) d.at(r->lastActivity + config_.rxTimeoutMs);
 }
