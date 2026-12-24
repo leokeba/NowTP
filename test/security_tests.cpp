@@ -749,6 +749,60 @@ TEST(secure_older_senders_still_verify) {
     CHECK_EQ(inbox.messages.size(), 1u);
 }
 
+TEST(secure_bad_caps_tag_gives_no_capabilities) {
+    // Like secure_older_senders_still_verify, but the hand-built response
+    // appends a capabilities byte (0x01, reseals) plus 16 junk bytes where
+    // the capabilities tag belongs. The tag does not verify, so b must
+    // treat a as an older sender: caps stays 0, window 0, and the held
+    // message is delivered once.
+    SecureRig rig;
+    size_t a = rig.add(testKey()), b = rig.add(testKey());
+    Inbox inbox;
+    rig.net.engine(b).listen(1, inbox.handler());
+    // b's challenges never reach a; we answer them the old way instead.
+    rig.net.dropIf = [&](const sim::Frame& f) {
+        wire::Header fh;
+        size_t off;
+        return f.from == b && wire::decodeHeader(f.data.data(), f.data.size(), fh, off) &&
+               fh.port == kSecurityPort;
+    };
+    Outcome out;
+    auto msg = pattern(20);
+    rig.net.engine(a).send(rig.net.mac(b), 1, msg.data(), msg.size(), reliable(), out.handler(), rig.net.now());
+    rig.net.run(30);
+    CHECK(inbox.messages.empty());
+    std::vector<uint8_t> challenge = rig.lastFrame(b, kSecurityPort);
+    std::vector<uint8_t> m = rig.lastFrame(a, 1);
+    CHECK(challenge.size() >= wire::kCommonHeaderSize + 9 && m.size() > wire::kAuthTrailerSize);
+    const uint8_t* trailer = m.data() + m.size() - wire::kAuthTrailerSize;
+
+    std::vector<uint8_t> resp(1 + 8 + 4 + 4);
+    resp[0] = 2;
+    std::memcpy(&resp[1], &challenge[wire::kCommonHeaderSize + 1], 8);
+    std::memcpy(&resp[9], trailer, 8);  // a's epoch, and its current sequence: the held-back message's
+    uint8_t kc[32], full[32];
+    auto key = testKey();
+    crypto::hmacSha256(key.data(), key.size(), reinterpret_cast<const uint8_t*>("NowTP challenge"), 15, kc);
+    crypto::HmacSha256 t(kc, sizeof(kc));
+    t.update(rig.net.mac(a).bytes, 6);
+    t.update(rig.net.mac(b).bytes, 6);
+    t.update(&resp[1], 16);
+    t.finish(full);
+    resp.insert(resp.end(), full, full + 16);
+    resp.push_back(0x01);  // claims reseals
+    resp.insert(resp.end(), 16, 0xA5);  // junk capabilities tag: does not verify
+    wire::Header rh;
+    rh.port = kSecurityPort;
+    rh.messageId = 4321;
+    std::vector<uint8_t> f(wire::kCommonHeaderSize);
+    wire::encodeHeader(rh, f.data());
+    f.insert(f.end(), resp.begin(), resp.end());
+    rig.net.inject(b, rig.net.mac(a), f);
+    CHECK(rig.net.runUntil([&] { return out.done; }));
+    CHECK(out.status == Status::Ok);
+    CHECK_EQ(inbox.messages.size(), 1u);
+}
+
 TEST(secure_forged_acks_are_ignored) {
     SecureRig rig;
     size_t a = rig.add(testKey()), b = rig.add(testKey());
