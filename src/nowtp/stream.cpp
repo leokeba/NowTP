@@ -453,78 +453,7 @@ void Streams::handle(const Message& m) {
     const uint8_t* d = m.data;
     uint32_t id = getU32(d + 1);
     switch (d[0]) {
-        case kOffer: {
-            if (m.len < kOfferFixed) return;
-            if (findIn(m.src, id)) {
-                control(m.src, kAccept, id);  // our accept was lost
-                return;
-            }
-            uint32_t chunk = getU32(d + 9);
-            uint8_t window = d[14];
-            uint32_t size = getU32(d + 5);
-            size_t headerLen = m.len - kOfferFixed;
-            // In 64 bits: on the ESP32 a 32-bit sum wraps for a chunk near 2^32.
-            if (chunk == 0 || window == 0 || uint64_t{chunk} + kDataHeader > engine_.config().maxMessageSize ||
-                static_cast<size_t>(window - 1) * chunk > kMaxHeldBytes || headerLen > kMaxHeader ||
-                size > kMaxStreamSize) {
-                control(m.src, kReject, id, kTooLarge, true);
-                return;
-            }
-            if (!acceptor_) {
-                control(m.src, kReject, id, kRefused, true);
-                return;
-            }
-            // Its state first, from malloc(); StreamInfo's header is a
-            // std::vector, from operator new. Without the memory: busy.
-            heap::Owned<In> in = heap::make<In>();
-            if (in && window > 1) {
-                in->held = static_cast<In::Held*>(heap::allocate((window - 1u) * sizeof(In::Held)));
-                if (!in->held) in.reset();
-            }
-            if (in_.size() >= kMaxIncoming || countIn(m.src) >= kMaxRxStreamsPerSender || !in ||
-                !heap::fits(headerLen + 2 * kCallbackBytes)) {
-                control(m.src, kReject, id, kBusy, true);
-                return;
-            }
-            StreamInfo info;
-            info.peer = m.src;
-            info.id = id;
-            info.size = size;
-            info.topic = d[13];
-            info.header.assign(d + kOfferFixed, d + m.len);
-            StreamSink sink;
-            bool accepted;
-            {
-                Callback<bool(const StreamInfo&, StreamSink&)> acceptor = acceptor_;
-                GateScope open(engine_.callbackGate());
-                accepted = acceptor(info, sink);
-            }
-            if (!accepted) {
-                control(m.src, kReject, id, kRefused, true);
-                return;
-            }
-            // The acceptor re-entered, or another task called in meanwhile.
-            if (!running_ || in_.size() >= kMaxIncoming || countIn(m.src) >= kMaxRxStreamsPerSender ||
-                findIn(m.src, id)) {
-                control(m.src, kReject, id, kBusy, true);
-                if (sink.done) {
-                    GateScope open(engine_.callbackGate());
-                    sink.done(Status::Cancelled);
-                }
-                return;
-            }
-            in->src = m.src;
-            in->id = id;
-            in->size = info.size;
-            in->chunk = chunk;
-            in->window = window;
-            in->write.set(std::move(sink.write));
-            in->done.set(std::move(sink.done));
-            in->lastActivity = now_;
-            in_.push_back(std::move(in));  // within the reserved capacity
-            control(m.src, kAccept, id);
-            return;
-        }
+        case kOffer: handleOffer(m, id); return;
         case kAccept: {
             Out* o = findOut(id);
             if (!o || o->dst != m.src || o->phase != Out::Offering) return;
@@ -543,71 +472,7 @@ void Streams::handle(const Message& m) {
             if (d[0] == kAbort && findIn(m.src, id)) finishIn(m.src, id, Status::Cancelled);
             return;
         }
-        case kData: {
-            if (m.len < kDataHeader) return;
-            In* in = findIn(m.src, id);
-            if (!in) {
-                control(m.src, kAbort, id);  // e.g. we restarted: tell the sender at once
-                return;
-            }
-            if (in->writing) {
-                m.refused = true;  // another task is in its sink: the sender sends this again
-                return;
-            }
-            uint32_t offset = getU32(d + 5);
-            const uint8_t* data = d + kDataHeader;
-            size_t len = m.len - kDataHeader;
-            if (len == 0 || len > in->chunk || offset < in->expected) return;  // duplicate
-            in->lastActivity = now_;  // only chunks this case processes keep the slot alive
-            if (offset > in->expected) {
-                for (size_t i = 0; i < in->heldCount; ++i) {
-                    if (in->held[i].offset == offset) return;
-                }
-                if (in->heldCount + 1 >= in->window) {
-                    control(m.src, kAbort, id);
-                    finishIn(m.src, id, Status::Rejected);
-                    return;
-                }
-                In::Held h;
-                h.offset = offset;
-                h.len = len;
-                h.data = data;
-                h.block = m.buffer;  // a reassembled message's buffer: kept, not copied
-                if (h.block) {
-                    m.buffer = nullptr;
-                } else {
-                    h.block = static_cast<uint8_t*>(heap::allocate(len));
-                    if (!h.block) {
-                        m.refused = true;  // no memory to hold it: the sender sends it again
-                        return;
-                    }
-                    memcpy(h.block, data, len);
-                    h.data = h.block;
-                }
-                in->held[in->heldCount++] = h;
-                return;
-            }
-            Write w = deliverChunk(m.src, id, data, len);
-            for (bool progress = w == Write::Ok; progress && w == Write::Ok;) {
-                progress = false;
-                in = findIn(m.src, id);
-                if (!in) return;
-                for (size_t i = 0; i < in->heldCount; ++i) {
-                    if (in->held[i].offset != in->expected) continue;
-                    In::Held h = in->held[i];
-                    in->held[i] = in->held[--in->heldCount];
-                    w = deliverChunk(m.src, id, h.data, h.len);
-                    heap::release(h.block);
-                    progress = true;
-                    break;
-                }
-            }
-            if (w == Write::Failed) {
-                control(m.src, kAbort, id);
-                finishIn(m.src, id, Status::Rejected);
-            }
-            return;
-        }
+        case kData: handleData(m, id); return;
         case kEnd: {
             if (m.len < 9) return;
             In* in = findIn(m.src, id);
@@ -635,6 +500,147 @@ void Streams::handle(const Message& m) {
         }
         default: return;
     }
+}
+
+void Streams::handleOffer(const Message& m, uint32_t id) {
+    const uint8_t* d = m.data;
+    if (m.len < kOfferFixed) return;
+    if (findIn(m.src, id)) {
+        control(m.src, kAccept, id);  // our accept was lost
+        return;
+    }
+    uint32_t chunk = getU32(d + 9);
+    uint8_t window = d[14];
+    uint32_t size = getU32(d + 5);
+    size_t headerLen = m.len - kOfferFixed;
+    // In 64 bits: on the ESP32 a 32-bit sum wraps for a chunk near 2^32.
+    if (chunk == 0 || window == 0 || uint64_t{chunk} + kDataHeader > engine_.config().maxMessageSize ||
+        static_cast<size_t>(window - 1) * chunk > kMaxHeldBytes || headerLen > kMaxHeader ||
+        size > kMaxStreamSize) {
+        control(m.src, kReject, id, kTooLarge, true);
+        return;
+    }
+    if (!acceptor_) {
+        control(m.src, kReject, id, kRefused, true);
+        return;
+    }
+    // Its state first, from malloc(); StreamInfo's header is a
+    // std::vector, from operator new. Without the memory: busy.
+    heap::Owned<In> in = heap::make<In>();
+    if (in && window > 1) {
+        in->held = static_cast<In::Held*>(heap::allocate((window - 1u) * sizeof(In::Held)));
+        if (!in->held) in.reset();
+    }
+    if (in_.size() >= kMaxIncoming || countIn(m.src) >= kMaxRxStreamsPerSender || !in ||
+        !heap::fits(headerLen + 2 * kCallbackBytes)) {
+        control(m.src, kReject, id, kBusy, true);
+        return;
+    }
+    StreamInfo info;
+    info.peer = m.src;
+    info.id = id;
+    info.size = size;
+    info.topic = d[13];
+    info.header.assign(d + kOfferFixed, d + m.len);
+    StreamSink sink;
+    bool accepted;
+    {
+        Callback<bool(const StreamInfo&, StreamSink&)> acceptor = acceptor_;
+        GateScope open(engine_.callbackGate());
+        accepted = acceptor(info, sink);
+    }
+    if (!accepted) {
+        control(m.src, kReject, id, kRefused, true);
+        return;
+    }
+    // The acceptor re-entered, or another task called in meanwhile.
+    if (!running_ || in_.size() >= kMaxIncoming || countIn(m.src) >= kMaxRxStreamsPerSender ||
+        findIn(m.src, id)) {
+        control(m.src, kReject, id, kBusy, true);
+        if (sink.done) {
+            GateScope open(engine_.callbackGate());
+            sink.done(Status::Cancelled);
+        }
+        return;
+    }
+    in->src = m.src;
+    in->id = id;
+    in->size = info.size;
+    in->chunk = chunk;
+    in->window = window;
+    in->write.set(std::move(sink.write));
+    in->done.set(std::move(sink.done));
+    in->lastActivity = now_;
+    in_.push_back(std::move(in));  // within the reserved capacity
+    control(m.src, kAccept, id);
+    return;
+}
+
+void Streams::handleData(const Message& m, uint32_t id) {
+    const uint8_t* d = m.data;
+    if (m.len < kDataHeader) return;
+    In* in = findIn(m.src, id);
+    if (!in) {
+        control(m.src, kAbort, id);  // e.g. we restarted: tell the sender at once
+        return;
+    }
+    if (in->writing) {
+        m.refused = true;  // another task is in its sink: the sender sends this again
+        return;
+    }
+    uint32_t offset = getU32(d + 5);
+    const uint8_t* data = d + kDataHeader;
+    size_t len = m.len - kDataHeader;
+    if (len == 0 || len > in->chunk || offset < in->expected) return;  // duplicate
+    in->lastActivity = now_;  // only chunks this case processes keep the slot alive
+    if (offset > in->expected) {
+        for (size_t i = 0; i < in->heldCount; ++i) {
+            if (in->held[i].offset == offset) return;
+        }
+        if (in->heldCount + 1 >= in->window) {
+            control(m.src, kAbort, id);
+            finishIn(m.src, id, Status::Rejected);
+            return;
+        }
+        In::Held h;
+        h.offset = offset;
+        h.len = len;
+        h.data = data;
+        h.block = m.buffer;  // a reassembled message's buffer: kept, not copied
+        if (h.block) {
+            m.buffer = nullptr;
+        } else {
+            h.block = static_cast<uint8_t*>(heap::allocate(len));
+            if (!h.block) {
+                m.refused = true;  // no memory to hold it: the sender sends it again
+                return;
+            }
+            memcpy(h.block, data, len);
+            h.data = h.block;
+        }
+        in->held[in->heldCount++] = h;
+        return;
+    }
+    Write w = deliverChunk(m.src, id, data, len);
+    for (bool progress = w == Write::Ok; progress && w == Write::Ok;) {
+        progress = false;
+        in = findIn(m.src, id);
+        if (!in) return;
+        for (size_t i = 0; i < in->heldCount; ++i) {
+            if (in->held[i].offset != in->expected) continue;
+            In::Held h = in->held[i];
+            in->held[i] = in->held[--in->heldCount];
+            w = deliverChunk(m.src, id, h.data, h.len);
+            heap::release(h.block);
+            progress = true;
+            break;
+        }
+    }
+    if (w == Write::Failed) {
+        control(m.src, kAbort, id);
+        finishIn(m.src, id, Status::Rejected);
+    }
+    return;
 }
 
 // Chunks go out as earlier ones are acknowledged, which brings a tick(); only

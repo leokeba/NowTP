@@ -122,6 +122,8 @@ private:
     struct In;
 
     void handle(const Message& m);
+    void handleOffer(const Message& m, uint32_t id);
+    void handleData(const Message& m, uint32_t id);
     Out* findOut(uint32_t id);
     In* findIn(const Mac& src, uint32_t id);
     /// Incoming streams held from one sender.
