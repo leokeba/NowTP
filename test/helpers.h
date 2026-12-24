@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstddef>
+#include <deque>
 #include <cstring>
 #include <functional>
 #include <memory>
@@ -710,5 +711,64 @@ struct TestGate : CallbackGate {
         f();
     }
 };
+
+}  // namespace
+
+namespace {
+
+struct Received {
+    std::vector<uint8_t> data;
+    bool done = false;
+    Status status = Status::Ok;
+    StreamInfo info;
+};
+
+struct StreamRig {
+    sim::Network net{13};
+    std::mt19937 rng{2};
+    // Before `st`: a stream still open when a test returns reports to its
+    // receiver and sender as the Streams go.
+    std::deque<Received> receivers;
+    std::deque<Outcome> outcomes;
+    std::vector<std::unique_ptr<Streams>> st;
+
+    Received& receiver() {
+        receivers.emplace_back();
+        return receivers.back();
+    }
+    Outcome& outcome() {
+        outcomes.emplace_back();
+        return outcomes.back();
+    }
+
+    size_t add(Config cfg = Config()) {
+        size_t i = net.addNode(cfg);
+        st.emplace_back(new Streams(net.engine(i), [this] { return static_cast<uint32_t>(rng()); }));
+        st[i]->start();
+        net.tickers.push_back(
+            sim::Ticker([this, i](uint32_t now) { st[i]->tick(now); }, [this, i](Deadline& d) { st[i]->nextTick(d); }, i));
+        return i;
+    }
+};
+
+[[maybe_unused]] StreamAcceptor collectInto(Received& r, bool accept = true, size_t failAt = SIZE_MAX) {
+    // The application's memory, not NowTP's.
+    return [&r, accept, failAt](const StreamInfo& info, StreamSink& sink) {
+        testing::HeapExempt app;
+        r.info = info;
+        if (!accept) return false;
+        sink.write = [&r, failAt](uint32_t offset, const uint8_t* d, size_t n) {
+            testing::HeapExempt app;
+            if (offset != r.data.size() || r.data.size() + n > failAt) return false;
+            r.data.insert(r.data.end(), d, d + n);
+            return true;
+        };
+        sink.done = [&r](Status s) {
+            r.done = true;
+            r.status = s;
+        };
+        return true;
+    };
+}
 
 }  // namespace
