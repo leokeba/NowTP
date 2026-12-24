@@ -473,24 +473,7 @@ void Streams::handle(const Message& m) {
             return;
         }
         case kData: handleData(m, id); return;
-        case kEnd: {
-            if (m.len < 9) return;
-            In* in = findIn(m.src, id);
-            if (!in) return;
-            if (in->writing) {
-                m.refused = true;  // its last bytes are still being written: the sender sends this again
-                return;
-            }
-            uint8_t code = kResultOk;
-            if (in->expected != in->size) {
-                code = kResultIncomplete;
-            } else if (getU32(d + 5) != in->crc) {
-                code = kResultChecksum;
-            }
-            control(m.src, kResult, id, code, true);
-            finishIn(m.src, id, code == kResultOk ? Status::Ok : Status::Rejected);
-            return;
-        }
+        case kEnd: handleEnd(m, id); return;
         case kResult: {
             if (m.len < 6) return;
             Out* o = findOut(id);
@@ -640,6 +623,26 @@ void Streams::handleData(const Message& m, uint32_t id) {
         control(m.src, kAbort, id);
         finishIn(m.src, id, Status::Rejected);
     }
+    return;
+}
+
+void Streams::handleEnd(const Message& m, uint32_t id) {
+    const uint8_t* d = m.data;
+    if (m.len < 9) return;
+    In* in = findIn(m.src, id);
+    if (!in) return;
+    if (in->writing) {
+        m.refused = true;  // its last bytes are still being written: the sender sends this again
+        return;
+    }
+    uint8_t code = kResultOk;
+    if (in->expected != in->size) {
+        code = kResultIncomplete;
+    } else if (getU32(d + 5) != in->crc) {
+        code = kResultChecksum;
+    }
+    control(m.src, kResult, id, code, true);
+    finishIn(m.src, id, code == kResultOk ? Status::Ok : Status::Rejected);
     return;
 }
 
