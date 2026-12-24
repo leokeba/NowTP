@@ -3,6 +3,7 @@
 #if defined(ESP_PLATFORM)
 
 #include "espnow_transport.h"
+#include "espnow_internal.h"
 #include "features.h"
 
 #include <string.h>
@@ -38,9 +39,9 @@
 
 namespace nowtp {
 
-namespace {
+using namespace espnow_detail;
 
-const char* const kTag = "nowtp";
+namespace {
 
 struct RateInfo {
     wifi_phy_rate_t rate;
@@ -122,8 +123,6 @@ struct SentSlot {
     uint64_t timeUs;  // when the driver reported it (time sync stamps exchanges with it)
 };
 SentSlot s_sent;
-// Power found to work by the automatic fallback or optimize(); kept for the boot.
-float s_learnedCeilingDbm = 0;
 volatile uint32_t s_droppedEvents = 0;
 bool s_active = false;
 
@@ -145,22 +144,6 @@ void waitForCallbacks() {
     s_task = nullptr;
     s_wake = nullptr;
     while (s_inCallback.load() != 0) vTaskDelay(1);
-}
-
-// Each use of a service a build leaves out is behind one of these constants,
-// so the compiler drops it with the service's code.
-constexpr bool kStreams = NOWTP_STREAMS != 0;
-constexpr bool kTimeSync = NOWTP_TIMESYNC != 0;
-constexpr bool kSecurity = NOWTP_SECURITY != 0;
-constexpr bool kDiagnostics = NOWTP_DIAGNOSTICS != 0;
-
-template <class T>
-void destroyService(T* service) {
-    delete service;
-}
-
-inline uint32_t nowMs() {
-    return static_cast<uint32_t>(esp_timer_get_time() / 1000);
 }
 
 constexpr uint32_t kChannelPollMs = 250;
@@ -207,9 +190,6 @@ const heap::Hooks kPsramHooks = {psramAllocate, psramReallocate, psramRelease};
 bool psramPresent() {
     return heap_caps_get_total_size(MALLOC_CAP_SPIRAM) > 0;
 }
-
-const char* const kNvsNamespace = "nowtp";
-const char* const kNvsKey = "key";
 
 bool loadStoredKey(std::vector<uint8_t>& out) {
     nvs_handle_t h;
@@ -291,6 +271,10 @@ void onSent(const uint8_t* mac, esp_now_send_status_t status) {
 }
 
 }  // namespace
+
+namespace espnow_detail {
+float s_learnedCeilingDbm = 0;
+}  // namespace espnow_detail
 
 // ESP-NOW's peer table, for PeerTable.
 class EspNowTransport::PeerDriver : public PeerTable::Driver {
