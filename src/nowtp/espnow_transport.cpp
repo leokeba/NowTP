@@ -393,30 +393,6 @@ private:
     EspNowTransport& t_;
 };
 
-// Brackets a TimeSync's calls into the ESP-NOW carrier from its own task
-// (serveTimeSync()): the lock while the engine is there, nothing once end()
-// took it down (which waits for calls under way).
-class EspNowTransport::TimeGuard : public CarrierGuard {
-public:
-    explicit TimeGuard(EspNowTransport& t) : t_(t) {}
-    bool enter() override {
-        t_.timeUsers_++;
-        if (!t_.timeAttached_.load()) {
-            t_.timeUsers_--;
-            return false;
-        }
-        t_.lock();
-        return true;
-    }
-    void leave() override {
-        t_.unlock();  // what core sent goes out: the NowTP task is woken
-        t_.timeUsers_--;
-    }
-
-private:
-    EspNowTransport& t_;
-};
-
 EspNowTransport::EspNowTransport() {}
 
 EspNowTransport::~EspNowTransport() {

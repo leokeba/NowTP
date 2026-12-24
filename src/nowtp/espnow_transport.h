@@ -493,8 +493,31 @@ private:
     Status sendMoveNotice(uint8_t channel);
     Status appTaskReady() const;
     void storeKey(const std::vector<uint8_t>& key);
-    /// The link monitor's view of the radio: power, and events to log and count.
-    class TimeGuard;
+    /// Brackets a TimeSync's calls into the ESP-NOW carrier from its own task
+    /// (serveTimeSync()): the lock while the engine is there, nothing once end()
+    /// took it down (which waits for calls under way). Defined here, not in a
+    /// translation unit, so both the destructor and serveTimeSync() see a
+    /// complete type.
+    class TimeGuard : public CarrierGuard {
+    public:
+        explicit TimeGuard(EspNowTransport& t) : t_(t) {}
+        bool enter() override {
+            t_.timeUsers_++;
+            if (!t_.timeAttached_.load()) {
+                t_.timeUsers_--;
+                return false;
+            }
+            t_.lock();
+            return true;
+        }
+        void leave() override {
+            t_.unlock();  // what core sent goes out: the NowTP task is woken
+            t_.timeUsers_--;
+        }
+
+    private:
+        EspNowTransport& t_;
+    };
     void detachTimeCarrier();
     /// Our station MAC while ESP-NOW sends from another address (the soft-AP's), else none.
     Mac announcedDeviceId() const;
