@@ -216,3 +216,27 @@ Status EspNowTransport::setTimeSyncInterval(uint32_t ms) {
     return Status::Ok;
 }
 
+// ---------------------------------------------------------------------------
+// Streams
+
+Status EspNowTransport::sendStream(const Mac& dst, uint32_t size, StreamReader read, StreamDone done,
+                                   const StreamOptions& options, uint32_t* id) {
+    if (!started_ || !kStreams || !streams_) return Status::InvalidState;
+    if (!config_.autoAddPeers && !esp_now_is_peer_exist(dst.bytes)) return Status::LinkError;
+    Locked locked(*this);
+    return streams_->send(dst, size, std::move(read), std::move(done), options, nowMs(), id);
+}
+
+Status EspNowTransport::cancelStream(uint32_t id) {
+    if (!started_ || !kStreams || !streams_) return Status::InvalidState;
+    Locked locked(*this);
+    return streams_->cancel(id, nowMs());
+}
+
+void EspNowTransport::onStream(StreamAcceptor acceptor) {
+    if (started_) lock();
+    streamAcceptor_ = acceptor;
+    if (kStreams && streams_) streams_->onIncoming(std::move(acceptor));
+    if (started_) unlock();
+}
+
