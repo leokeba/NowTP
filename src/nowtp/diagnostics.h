@@ -315,6 +315,9 @@ private:
     };
     void yieldToPeer();
     Status measureCeilings(const Mac& peer, uint8_t frames, LinkDiagnosis& d);
+    /// Fills `out` (issues and nodes) from a completed deepDiscover() scan.
+    void reportNodes(const std::vector<DiscoveredNode>& nodes, const std::vector<Mac>& foreign, uint8_t home,
+                     uint8_t ourNetwork, const DeepDiscoveryOptions& opt, DeepDiscoveryReport& out);
 
     Engine& engine_;
     RadioControl& radio_;

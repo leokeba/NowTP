@@ -1123,6 +1123,13 @@ Status Diagnostics::deepDiscover(const DeepDiscoveryOptions& opt, DeepDiscoveryR
         }
     }
 
+    reportNodes(nodes, foreign, home, ourNetwork, opt, out);
+    return Status::Ok;
+}
+
+void Diagnostics::reportNodes(const std::vector<DiscoveredNode>& nodes, const std::vector<Mac>& foreign,
+                             uint8_t home, uint8_t ourNetwork, const DeepDiscoveryOptions& opt,
+                             DeepDiscoveryReport& out) {
     for (const DiscoveredNode& n : nodes) {
         if (!n.nowtp) continue;
         std::string who = n.name.empty() ? std::string("a node") : "\"" + n.name + "\"";
@@ -1177,7 +1184,6 @@ Status Diagnostics::deepDiscover(const DeepDiscoveryOptions& opt, DeepDiscoveryR
                                        format("%u node(s) send non-NowTP ESP-NOW traffic", static_cast<unsigned>(foreign.size()))));
     }
     out.nodes = nodes;
-    return Status::Ok;
 }
 
 }  // namespace nowtp
