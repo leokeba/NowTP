@@ -132,6 +132,7 @@ private:
     Status sendOffer(uint32_t id);
     void chunkDone(uint32_t key, Status status);
     void pump(uint32_t id);
+    void sendEnd(uint32_t id);
     void finishOut(uint32_t id, Status status);
     void finishIn(const Mac& src, uint32_t id, Status status);
     void control(const Mac& dst, uint8_t type, uint32_t id, uint8_t value = 0, bool withValue = false);

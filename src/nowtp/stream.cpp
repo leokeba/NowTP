@@ -279,6 +279,46 @@ void Streams::chunkDone(uint32_t key, Status s) {
     pump(id);
 }
 
+void Streams::sendEnd(uint32_t id) {
+    Out* o = findOut(id);
+    if (!o) return;
+    if (o->endQueued) return;
+    uint8_t end[9];
+    end[0] = kEnd;
+    putU32(end + 1, id);
+    putU32(end + 5, o->crc);
+    o->endAttempts++;
+    Status st = engine_.send(o->dst, kStreamPort, end, sizeof(end), reliableWithin(o->options.timeoutMs),
+                             [this, id](Status s) {
+                                 now_ = engine_.now();
+                                 Out* x = findOut(id);
+                                 if (!x) return;
+                                 if (s == Status::Ok) {
+                                     x->deadline = now_ + x->options.timeoutMs;  // for the result
+                                     return;
+                                 }
+                                 if (s == Status::Rejected || x->endAttempts >= kAttempts) {
+                                     finishOut(id, s);
+                                     return;
+                                 }
+                                 x->endQueued = false;  // tick() sends it again
+                                 x->deadline = now_;  // spent on the result: a refused resend retries from here
+                             },
+                             now_);
+    o = findOut(id);  // a completion may have finished the stream meanwhile
+    if (!o) return;
+    if (st == Status::QueueFull) {
+        if (reached(now_, o->deadline)) o->deadline = now_ + kRetryMs;  // tick() retries by time
+        return;
+    }
+    if (st != Status::Ok) {
+        finishOut(id, st);
+        return;
+    }
+    o->endQueued = true;
+    o->deadline = now_ + 2 * o->options.timeoutMs;
+}
+
 void Streams::pump(uint32_t id) {
     for (;;) {
         Out* o = findOut(id);
@@ -286,41 +326,7 @@ void Streams::pump(uint32_t id) {
         if (!o || o->phase != Out::Sending || o->reading) return;
 
         if (o->confirmed == o->size && o->chunks.empty()) {
-            if (o->endQueued) return;
-            uint8_t end[9];
-            end[0] = kEnd;
-            putU32(end + 1, id);
-            putU32(end + 5, o->crc);
-            o->endAttempts++;
-            Status st = engine_.send(o->dst, kStreamPort, end, sizeof(end), reliableWithin(o->options.timeoutMs),
-                                     [this, id](Status s) {
-                                         now_ = engine_.now();
-                                         Out* x = findOut(id);
-                                         if (!x) return;
-                                         if (s == Status::Ok) {
-                                             x->deadline = now_ + x->options.timeoutMs;  // for the result
-                                             return;
-                                         }
-                                         if (s == Status::Rejected || x->endAttempts >= kAttempts) {
-                                             finishOut(id, s);
-                                             return;
-                                         }
-                                         x->endQueued = false;  // tick() sends it again
-                                         x->deadline = now_;  // spent on the result: a refused resend retries from here
-                                     },
-                                     now_);
-            o = findOut(id);  // a completion may have finished the stream meanwhile
-            if (!o) return;
-            if (st == Status::QueueFull) {
-                if (reached(now_, o->deadline)) o->deadline = now_ + kRetryMs;  // tick() retries by time
-                return;
-            }
-            if (st != Status::Ok) {
-                finishOut(id, st);
-                return;
-            }
-            o->endQueued = true;
-            o->deadline = now_ + 2 * o->options.timeoutMs;
+            sendEnd(id);
             return;
         }
 
