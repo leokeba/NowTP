@@ -673,6 +673,39 @@ TEST(reassembly_admission_refuses_partials_idle_two_ack_timeouts) {
     CHECK(inbox.messages[1] == pattern(1500, 2));
 }
 
+// Reassembly admission: two partials fill both slots, one idle for five ack
+// timeouts and one for four. A newcomer may evict only the most idle one, so
+// the newcomer is admitted and the four-timeout partial can still complete.
+TEST(reassembly_admission_evicts_most_idle_partial_first) {
+    sim::Network net;
+    Config cfg;
+    cfg.maxRxMessages = 2;
+    cfg.maxRxBytes = 4000;
+    size_t b = net.addNode(cfg);
+    Inbox inbox;
+    net.engine(b).listen(1, inbox.handler());
+    Mac older = {{0x02, 8, 8, 8, 8, 1}};
+    Mac younger = {{0x02, 8, 8, 8, 8, 2}};
+    auto olderFrames = fragmentsOf(pattern(1500, 1), 0, 1, 1);
+    auto youngerFrames = fragmentsOf(pattern(1500, 2), 0, 1, 1);
+    net.inject(b, older, olderFrames[0]);
+    net.run(cfg.ackTimeoutMs);
+    net.inject(b, younger, youngerFrames[0]);
+    net.run(4 * cfg.ackTimeoutMs);
+    Mac third = {{0x02, 7, 7, 7, 7, 7}};
+    for (auto& f : fragmentsOf(pattern(1500, 99), 0, 1, 1)) net.inject(b, third, f);
+    CHECK_EQ(inbox.messages.size(), 1u);
+    CHECK(inbox.messages[0] == pattern(1500, 99));
+    // The younger partial was not evicted: it still completes.
+    for (size_t i = 1; i < youngerFrames.size(); ++i) net.inject(b, younger, youngerFrames[i]);
+    CHECK_EQ(inbox.messages.size(), 2u);
+    CHECK(inbox.messages[1] == pattern(1500, 2));
+    // The older, most idle partial was evicted: its remaining fragments alone
+    // (fragment 0 is gone) never complete it.
+    for (size_t i = 1; i < olderFrames.size(); ++i) net.inject(b, older, olderFrames[i]);
+    CHECK_EQ(inbox.messages.size(), 2u);
+}
+
 // A receiver that has no room says so in its acks: the sender's next messages
 // wait instead of each sending a fragment only to be refused.
 TEST(receiver_credit_holds_messages_a_full_receiver_refuses) {
