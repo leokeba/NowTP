@@ -1165,7 +1165,7 @@ void Diagnostics::reportNodes(const std::vector<DiscoveredNode>& nodes, const st
         }
     }
     for (const DiscoveredNode& n : nodes) {
-        if (n.compatible && n.hearsUs && !nodes.empty()) {
+        if (n.compatible && n.hearsUs) {
             host_.lock();
             float current = radio_.txPower();
             host_.unlock();
