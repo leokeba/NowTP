@@ -42,6 +42,7 @@ if(NOWTP_BUILD_TESTS)
         test/security_tests.cpp
         test/channel_tests.cpp
         test/timesync_tests.cpp
+        test/stream_tests.cpp
         test/misc_tests.cpp)
     target_link_libraries(nowtp_tests PRIVATE nowtp_core Threads::Threads ${CMAKE_DL_LIBS})
     set_target_properties(nowtp_tests PROPERTIES CXX_STANDARD 14 CXX_STANDARD_REQUIRED ON)
