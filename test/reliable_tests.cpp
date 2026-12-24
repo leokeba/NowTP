@@ -642,6 +642,37 @@ TEST(out_of_order_fragments_reassemble) {
     CHECK(inbox.messages[0] == msg);
 }
 
+// Reassembly admission: with room for only two partial messages, two senders
+// each start a message and go quiet for two ack timeouts. A third sender's
+// message must be answered busy, and neither partial may be evicted, since
+// eviction needs three ack timeouts idle.
+TEST(reassembly_admission_refuses_partials_idle_two_ack_timeouts) {
+    sim::Network net;
+    Config cfg;
+    cfg.maxRxMessages = 2;
+    cfg.maxRxBytes = 4000;
+    size_t b = net.addNode(cfg);
+    Inbox inbox;
+    net.engine(b).listen(1, inbox.handler());
+    Mac first = {{0x02, 8, 8, 8, 8, 1}};
+    Mac second = {{0x02, 8, 8, 8, 8, 2}};
+    auto firstFrames = fragmentsOf(pattern(1500, 1), 0, 1, 1);
+    auto secondFrames = fragmentsOf(pattern(1500, 2), 0, 1, 1);
+    net.inject(b, first, firstFrames[0]);
+    net.inject(b, second, secondFrames[0]);
+    net.run(2 * cfg.ackTimeoutMs);
+    Mac third = {{0x02, 7, 7, 7, 7, 7}};
+    for (auto& f : fragmentsOf(pattern(1500, 99), 0, 1, 1)) net.inject(b, third, f);
+    CHECK(inbox.messages.empty());
+    CHECK(net.engine(b).stats().reassemblyRefused >= 1u);
+    // Neither partial was evicted: both still complete from their first fragment.
+    for (size_t i = 1; i < firstFrames.size(); ++i) net.inject(b, first, firstFrames[i]);
+    for (size_t i = 1; i < secondFrames.size(); ++i) net.inject(b, second, secondFrames[i]);
+    CHECK_EQ(inbox.messages.size(), 2u);
+    CHECK(inbox.messages[0] == pattern(1500, 1));
+    CHECK(inbox.messages[1] == pattern(1500, 2));
+}
+
 // A receiver that has no room says so in its acks: the sender's next messages
 // wait instead of each sending a fragment only to be refused.
 TEST(receiver_credit_holds_messages_a_full_receiver_refuses) {
