@@ -5,7 +5,7 @@ if(ESP_PLATFORM)
              "src/nowtp/crypto.cpp" "src/nowtp/security.cpp" "src/nowtp/channel.cpp" "src/nowtp/timesync.cpp" "src/nowtp/stream.cpp"
              "src/nowtp/peer_table.cpp" "src/nowtp/link_monitor.cpp" "src/nowtp/duplicate_filter.cpp"
              "src/nowtp/credit_book.cpp"
-             "src/nowtp/espnow_transport.cpp"
+             "src/nowtp/espnow_transport.cpp" "src/nowtp/espnow_services.cpp"
         INCLUDE_DIRS "src"
         REQUIRES esp_wifi esp_ringbuf esp_timer esp_event nvs_flash mbedtls)
     return()

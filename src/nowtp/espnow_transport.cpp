@@ -1962,58 +1962,6 @@ void EspNowTransport::onChannelChange(std::function<void(uint8_t channel)> handl
 }
 
 // ---------------------------------------------------------------------------
-// Security
-
-void EspNowTransport::storeKey(const std::vector<uint8_t>& key) {
-    nvs_handle_t h;
-    esp_err_t err = nvs_open(kNvsNamespace, NVS_READWRITE, &h);
-    if (err != ESP_OK) {
-        ESP_LOGW(kTag, "cannot store the installation key: nvs_open: %s", esp_err_to_name(err));
-        return;
-    }
-    err = key.empty() ? nvs_erase_key(h, kNvsKey) : nvs_set_blob(h, kNvsKey, key.data(), key.size());
-    if (err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND) err = nvs_commit(h);
-    nvs_close(h);
-    if (err != ESP_OK) ESP_LOGW(kTag, "storing the installation key: %s", esp_err_to_name(err));
-}
-
-Status EspNowTransport::setSecurityKey(const void* key, size_t len) {
-    if (!started_ || !kSecurity) return Status::InvalidState;
-    if (len < Security::kMinKey || len > Security::kMaxKey || !key) return Status::InvalidArgument;
-    Status st = security_->setKey(static_cast<const uint8_t*>(key), len);
-    if (st == Status::Ok && config_.persistSecurityKey) {
-        const uint8_t* k = static_cast<const uint8_t*>(key);
-        storeKey(std::vector<uint8_t>(k, k + len));
-    }
-    return st;
-}
-
-Status EspNowTransport::forgetSecurityKey() {
-    if (!started_ || !kSecurity) return Status::InvalidState;
-    security_->setKey(nullptr, 0);
-    if (config_.persistSecurityKey) storeKey(std::vector<uint8_t>());
-    return Status::Ok;
-}
-
-bool EspNowTransport::secured() const {
-    if (!started_ || !kSecurity) return false;
-    Locked locked(*this, false);
-    return security_->enabled();
-}
-
-Status EspNowTransport::acceptPairing(uint32_t timeoutMs, Mac* joined) {
-    if (!kSecurity) return Status::InvalidState;
-    Status st = appTaskReady();
-    return st == Status::Ok ? security_->acceptPairing(timeoutMs, joined) : st;
-}
-
-Status EspNowTransport::pair(uint32_t timeoutMs, Mac* member) {
-    if (!kSecurity) return Status::InvalidState;
-    Status st = appTaskReady();
-    return st == Status::Ok ? security_->pair(timeoutMs, member) : st;
-}
-
-// ---------------------------------------------------------------------------
 // Network time
 
 Status EspNowTransport::serveTimeSync(TimeSync* core, std::function<void()> wake) {
