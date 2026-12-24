@@ -77,6 +77,71 @@ uint32_t frameMs(PhyRate rate, size_t bytes) {
     return static_cast<uint32_t>((bytes + 60) * 8 / kbps) + 3;
 }
 
+// State collected by deepDiscover()'s frame observer while it scans channels.
+struct Scan {
+    uint8_t channel = 0;
+    uint8_t home = 0;
+    bool longRangePass = false;
+    std::vector<DiscoveredNode> nodes;
+    std::vector<Mac> foreign;
+    std::vector<Mac> stated;  // announced their channel: no guessing needed
+    std::vector<bool> heardWithoutLr;
+};
+
+void noteFrame(Scan& scan, const FrameInfo& f) {
+    if (!f.nowtp) {
+        if (scan.foreign.size() < scan.foreign.capacity() &&
+            std::find(scan.foreign.begin(), scan.foreign.end(), f.src) == scan.foreign.end()) {
+            scan.foreign.push_back(f.src);
+        }
+        return;
+    }
+    DiscoveredNode* n = nullptr;
+    for (DiscoveredNode& x : scan.nodes) {
+        if (x.mac == f.src) n = &x;
+    }
+    bool onHome = scan.channel == scan.home;
+    bool stated = std::find(scan.stated.begin(), scan.stated.end(), f.src) != scan.stated.end();
+    if (!n) {
+        if (scan.nodes.size() >= scan.nodes.capacity()) return;
+        scan.nodes.push_back(DiscoveredNode());
+        n = &scan.nodes.back();
+        n->mac = f.src;
+        n->channel = scan.channel;
+        n->rssi = f.rssi;
+        n->longRangeOnly = scan.longRangePass;
+    } else if (!stated && !n->heardOnHome && f.rssi != 0 && f.rssi > n->rssi && !scan.longRangePass) {
+        // Strong signals leak into adjacent channels: keep the strongest.
+        n->channel = scan.channel;
+        n->rssi = f.rssi;
+    }
+    // Heard on our channel at all: it lives there (it may have been
+    // scanning other channels itself when we heard it elsewhere).
+    if (onHome && !n->heardOnHome) {
+        n->heardOnHome = true;
+        if (!stated) n->channel = scan.home;
+        n->rssi = f.rssi;
+    }
+    if (!scan.longRangePass) n->longRangeOnly = false;
+    n->nowtp = true;
+    n->protocolVersion = f.version;
+    n->networkId = f.header.networkId;
+    if (f.header.type == wire::Type::Single && f.header.port == kDiscoveryPort) {
+        Discovery::Announcement a;
+        if (Discovery::view(f.payload, f.payloadLen, a)) {
+            if (n->name.compare(0, std::string::npos, a.nameData, a.nameLen) != 0 && heap::fits(a.nameLen)) {
+                n->name.assign(a.nameData, a.nameLen);
+            }
+            n->maxFrameSize = a.maxFrameSize;
+            if (a.channel != 0) {
+                // Nodes since 0.5 say which channel they are on.
+                n->channel = a.channel;
+                if (!stated && scan.stated.size() < scan.stated.capacity()) scan.stated.push_back(f.src);
+            }
+        }
+    }
+}
+
 }  // namespace
 
 const char* toString(IssueKind kind) {
@@ -932,15 +997,6 @@ Status Diagnostics::optimize(const Mac& peer, const OptimizeOptions& opt, LinkPr
 Status Diagnostics::deepDiscover(const DeepDiscoveryOptions& opt, DeepDiscoveryReport& out) {
     Busy guard(*this);
     out = DeepDiscoveryReport();
-    struct Scan {
-        uint8_t channel = 0;
-        uint8_t home = 0;
-        bool longRangePass = false;
-        std::vector<DiscoveredNode> nodes;
-        std::vector<Mac> foreign;
-        std::vector<Mac> stated;  // announced their channel: no guessing needed
-        std::vector<bool> heardWithoutLr;
-    };
     std::shared_ptr<Scan> scan(new Scan());
     // The observer runs on received frames: it takes no memory, and nodes
     // past these are left out of the report.
@@ -956,59 +1012,7 @@ Status Diagnostics::deepDiscover(const DeepDiscoveryOptions& opt, DeepDiscoveryR
     out.homeChannel = home;
     scan->channel = home;
     scan->home = home;
-    engine_.setFrameObserver([scan](const FrameInfo& f) {
-        if (!f.nowtp) {
-            if (scan->foreign.size() < scan->foreign.capacity() &&
-                std::find(scan->foreign.begin(), scan->foreign.end(), f.src) == scan->foreign.end()) {
-                scan->foreign.push_back(f.src);
-            }
-            return;
-        }
-        DiscoveredNode* n = nullptr;
-        for (DiscoveredNode& x : scan->nodes) {
-            if (x.mac == f.src) n = &x;
-        }
-        bool onHome = scan->channel == scan->home;
-        bool stated = std::find(scan->stated.begin(), scan->stated.end(), f.src) != scan->stated.end();
-        if (!n) {
-            if (scan->nodes.size() >= scan->nodes.capacity()) return;
-            scan->nodes.push_back(DiscoveredNode());
-            n = &scan->nodes.back();
-            n->mac = f.src;
-            n->channel = scan->channel;
-            n->rssi = f.rssi;
-            n->longRangeOnly = scan->longRangePass;
-        } else if (!stated && !n->heardOnHome && f.rssi != 0 && f.rssi > n->rssi && !scan->longRangePass) {
-            // Strong signals leak into adjacent channels: keep the strongest.
-            n->channel = scan->channel;
-            n->rssi = f.rssi;
-        }
-        // Heard on our channel at all: it lives there (it may have been
-        // scanning other channels itself when we heard it elsewhere).
-        if (onHome && !n->heardOnHome) {
-            n->heardOnHome = true;
-            if (!stated) n->channel = scan->home;
-            n->rssi = f.rssi;
-        }
-        if (!scan->longRangePass) n->longRangeOnly = false;
-        n->nowtp = true;
-        n->protocolVersion = f.version;
-        n->networkId = f.header.networkId;
-        if (f.header.type == wire::Type::Single && f.header.port == kDiscoveryPort) {
-            Discovery::Announcement a;
-            if (Discovery::view(f.payload, f.payloadLen, a)) {
-                if (n->name.compare(0, std::string::npos, a.nameData, a.nameLen) != 0 && heap::fits(a.nameLen)) {
-                    n->name.assign(a.nameData, a.nameLen);
-                }
-                n->maxFrameSize = a.maxFrameSize;
-                if (a.channel != 0) {
-                    // Nodes since 0.5 say which channel they are on.
-                    n->channel = a.channel;
-                    if (!stated && scan->stated.size() < scan->stated.capacity()) scan->stated.push_back(f.src);
-                }
-            }
-        }
-    });
+    engine_.setFrameObserver([scan](const FrameInfo& f) { noteFrame(*scan, f); });
     host_.unlock();
 
     std::vector<uint8_t> channels = opt.channels;
