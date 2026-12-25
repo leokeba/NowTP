@@ -193,6 +193,30 @@ TEST(channel_refusal_expires_after_30s) {
     CHECK(!channelRefusalActive(true, refusedAt + kChannelDeferQuietMs + 1, refusedAt));
 }
 
+// A refusal recorded just before the wrapping uint32_t ms clock passes
+// through zero must still expire kChannelDeferQuietMs later, not stay active
+// forever (an unsigned now - refusedAt would go negative) or expire at once.
+// Scenario: the driver refuses a set 16 ms before the wrap. Expected: still
+// blocking just after the wrap and at 29 s across it, and asked again at
+// exactly 30 s across it.
+TEST(channel_refusal_expires_across_clock_wrap) {
+    // 16 ms before the uint32_t ms clock wraps through zero; the additions
+    // below wrap the same way the clock does.
+    const uint32_t refusedAt = UINT32_MAX - 15u;
+    // Still blocking at the refusal, just after the wrap, at 29 s across it,
+    // and one millisecond before the window ends.
+    CHECK(channelRefusalActive(true, refusedAt, refusedAt));
+    CHECK(channelRefusalActive(true, refusedAt + 16, refusedAt));  // now == 0
+    CHECK(channelRefusalActive(true, refusedAt + 29000, refusedAt));
+    CHECK(channelRefusalActive(true, refusedAt + kChannelDeferQuietMs - 1, refusedAt));
+    // Expired at exactly kChannelDeferQuietMs across the wrap, and after it.
+    CHECK(!channelRefusalActive(true, refusedAt + kChannelDeferQuietMs, refusedAt));
+    CHECK(!channelRefusalActive(true, refusedAt + kChannelDeferQuietMs + 1, refusedAt));
+    // A refusal on the last tick before the wrap expires 30 s after the wrap.
+    CHECK(channelRefusalActive(true, 29998, UINT32_MAX));
+    CHECK(!channelRefusalActive(true, 29999, UINT32_MAX));
+}
+
 // unpin() while a deferred channel set is pending (Leo's decision,
 // 2026-12-19): unpin cancels the pending deferred move, so the node stays
 // put. pin() to the radio's current channel skips setChannel and leaves
