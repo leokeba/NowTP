@@ -1179,11 +1179,6 @@ void EspNowTransport::wifiEventHandler(void* arg, esp_event_base_t base, int32_t
     stationEvent = stationEvent || id == WIFI_EVENT_HOME_CHANNEL_CHANGE;
 #endif
     if (stationEvent) self->lastWifiEventMs_.store(nowMs());  // the driver's state changed: the quiet check restarts
-    if (id == WIFI_EVENT_SCAN_DONE) {
-        // The scan is over, so the driver may be called again. Not a join:
-        // the quiet window (lastWifiEventMs_) is left alone.
-        self->joining_ = false;
-    }
     // The channel the station settled on: the access point's. Scans never
     // raise these, unlike a channel merely read from the driver.
     uint8_t home = 0;

@@ -595,9 +595,10 @@ private:
     uint8_t deferredChannel_ = 0;
     std::atomic<uint32_t> lastWifiEventMs_{0};  // the last station Wi-Fi event (Wi-Fi task writes)
     // The driver refused a set (ESP_FAIL): stop calling it while the refusal
-    // is active — until the station's state changes (stationChanged), a scan
-    // finishes (wifiEventHandler), or kChannelDeferQuietMs has passed since
-    // refusedAtMs_ (channelRefusalActive), whichever comes first.
+    // is active — until the station's state changes (stationChanged) or
+    // kChannelDeferQuietMs has passed since refusedAtMs_
+    // (channelRefusalActive), whichever comes first. Not when a scan
+    // finishes: the scan before a join ends just before its connect.
     std::atomic<bool> joining_{false};
     std::atomic<uint32_t> refusedAtMs_{0};  // when the driver last refused a set (Wi-Fi task may clear joining_)
     int8_t limitQuarterDbm_ = 80;
