@@ -59,12 +59,12 @@ void EspNowTransport::pollChannel(uint32_t now) {
     // The deferred begin-time set: dropped when the network being joined fixed
     // the channel, applied once the driver has been quiet since the last Wi-Fi
     // event (an idle station, no join under way). A probe the driver refuses
-    // re-defers: the station is joining, and joining_ stops the calls until
-    // its state changes.
+    // re-defers: the station is joining, and an active refusal stops the calls
+    // (channelRefusalActive) until its state changes or the refusal expires.
     if (deferredChannel_ != 0) {
         if (radio_.stationConnected || radio_.softApActive) {
             deferredChannel_ = 0;
-        } else if (!joining_ &&
+        } else if (!channelRefusalActive(joining_.load(), now, refusedAtMs_.load()) &&
                    static_cast<int32_t>(now - lastWifiEventMs_.load()) >= static_cast<int32_t>(kChannelDeferQuietMs)) {
             uint8_t ch = deferredChannel_;
             deferredChannel_ = 0;

@@ -4,6 +4,7 @@
 
 #if defined(ESP_PLATFORM)
 
+#include "channel_defer.h"
 #include "features.h"
 
 #include "esp_timer.h"
@@ -38,18 +39,13 @@ inline uint32_t nowMs() {
     return static_cast<uint32_t>(esp_timer_get_time() / 1000);
 }
 
-// Channel polling, and the quiet window after the last Wi-Fi event before the
-// driver is probed. The deferred begin-time set waits this long, and
-// setChannel() defers a set for the same window while the station is down. A
-// join (scan and association) is silent, the driver refuses
+// Channel polling. The quiet window (kChannelDeferQuietMs, in
+// channel_defer.h) is how long a deferred channel set waits for the driver to
+// be quiet since the last Wi-Fi event, and how long a refusal blocks later
+// sets: a join (scan and association) is silent, the driver refuses
 // esp_wifi_set_channel during it, and a set that lands between attempts locks
-// the radio to the wrong channel mid-join. The window has to outlast a join:
-// the application's join resolves in ~20 s (connect, or its soft-AP fallback),
-// and then the deferred set is dropped because the network fixed the channel
-// — so the probe only ever reaches an idle station. The first guess, 5 s,
-// probed mid-join and was refused (and could break the join).
+// the radio to the wrong channel mid-join.
 constexpr uint32_t kChannelPollMs = 250;
-constexpr uint32_t kChannelDeferQuietMs = 30000;
 
 }  // namespace espnow_detail
 }  // namespace nowtp

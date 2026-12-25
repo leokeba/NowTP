@@ -11,6 +11,7 @@
 #include "heap_limit.h"
 
 #include "nowtp/channel.h"
+#include "nowtp/channel_defer.h"
 #include "nowtp/crypto.h"
 #include "nowtp/diagnostics.h"
 #include "nowtp/credit_book.h"
@@ -165,6 +166,31 @@ TEST(channel_move_deferred_while_the_station_joins) {
     CHECK(rig.net.runUntil([&] { return rig.chan(node) == 7; }, 3000));
     rig.net.run(1000);  // the node announces itself on 7; the anchor answers
     CHECK(rig.disc[node]->find(rig.net.mac(anchor)) != nullptr);
+}
+
+// A channel set refused during a scan blocks later ones: the transport sets
+// joining_ when the driver answers ESP_FAIL and then refuses every setChannel
+// (and the deferred set in pollChannel) until a station event clears it, so a
+// refusal during an application's plain scan lasts until the station connects
+// or disconnects, even though the scan is long over.
+// Scenario: the driver refuses a set once, at a known time, with no station
+// event afterwards. Expected: the refusal still blocks at 29 s and the driver
+// is asked again at 30 s (kChannelDeferQuietMs), also across the wrapping
+// uint32_t ms clock — the expiry check is a wrap-safe signed difference.
+TEST(channel_refusal_expires_after_30s) {
+    const uint32_t refusedAt = 100000;
+    // No refusal on record: never blocks, however recent refusedAt looks.
+    CHECK(!channelRefusalActive(false, refusedAt, refusedAt));
+    CHECK(!channelRefusalActive(false, refusedAt + 1000, refusedAt));
+    // Refused: blocks from the refusal itself, still blocks at 29 s and one
+    // millisecond before the window ends.
+    CHECK(channelRefusalActive(true, refusedAt, refusedAt));
+    CHECK(channelRefusalActive(true, refusedAt + 29000, refusedAt));
+    CHECK(channelRefusalActive(true, refusedAt + kChannelDeferQuietMs - 1, refusedAt));
+    // At exactly kChannelDeferQuietMs the refusal has expired: the driver is
+    // asked again, with no station event needed.
+    CHECK(!channelRefusalActive(true, refusedAt + kChannelDeferQuietMs, refusedAt));
+    CHECK(!channelRefusalActive(true, refusedAt + kChannelDeferQuietMs + 1, refusedAt));
 }
 
 // unpin() while a deferred channel set is pending (Leo's decision,

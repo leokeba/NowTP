@@ -1112,6 +1112,7 @@ Status EspNowTransport::prepareRadio() {
     // previous session (the driver forgets the peer table on deinit too).
     deferredChannel_ = 0;
     joining_ = false;
+    refusedAtMs_ = 0;
 
     uint8_t channel = 0;
     wifi_second_chan_t second = WIFI_SECOND_CHAN_NONE;
@@ -1178,6 +1179,11 @@ void EspNowTransport::wifiEventHandler(void* arg, esp_event_base_t base, int32_t
     stationEvent = stationEvent || id == WIFI_EVENT_HOME_CHANNEL_CHANGE;
 #endif
     if (stationEvent) self->lastWifiEventMs_.store(nowMs());  // the driver's state changed: the quiet check restarts
+    if (id == WIFI_EVENT_SCAN_DONE) {
+        // The scan is over, so the driver may be called again. Not a join:
+        // the quiet window (lastWifiEventMs_) is left alone.
+        self->joining_ = false;
+    }
     // The channel the station settled on: the access point's. Scans never
     // raise these, unlike a channel merely read from the driver.
     uint8_t home = 0;
@@ -1612,7 +1618,11 @@ bool EspNowTransport::channelFixed() const {
 Status EspNowTransport::setChannel(uint8_t ch) {
     if (!started_) return Status::InvalidState;
     if (channelFixed()) return Status::InvalidState;
-    if (joining_) return Status::LinkError;  // the driver refused a set: the station is joining
+    // The driver refused a set recently (the station may be joining): stop
+    // calling it while the refusal is active; it expires after
+    // kChannelDeferQuietMs, so a plain scan's refusal does not block later
+    // sets until a station event.
+    if (channelRefusalActive(joining_.load(), nowMs(), refusedAtMs_.load())) return Status::LinkError;
     // STA mode with the station down (channelFixed() above covers the
     // connected and soft-AP cases): the application owns Wi-Fi and the station
     // may be scanning or connecting, which is silent until an event. The driver
@@ -1629,8 +1639,11 @@ Status EspNowTransport::setChannel(uint8_t ch) {
     esp_err_t err = esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE);
     if (err != ESP_OK) {
         // "STA is scanning or connecting ... cannot set channel": calling again
-        // only warns, so stop until the station's state changes (stationChanged).
-        if (err == ESP_FAIL) joining_ = true;
+        // only warns, so stop while this refusal is active (see above).
+        if (err == ESP_FAIL) {
+            refusedAtMs_ = nowMs();  // time first, so no caller sees the flag with a stale time
+            joining_ = true;
+        }
         return err == ESP_ERR_INVALID_ARG ? Status::InvalidArgument : Status::LinkError;
     }
     Locked locked(*this);
