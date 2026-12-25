@@ -837,6 +837,33 @@ TEST(secure_forged_acks_are_ignored) {
     CHECK(rig.net.engine(a).stats().authRejected >= 2u);
 }
 
+namespace {
+
+// A security-port frame carrying a pairing body, built as the wire sees it.
+std::vector<uint8_t> secFrame(uint16_t id, const std::vector<uint8_t>& body) {
+    wire::Header h;
+    h.port = kSecurityPort;
+    h.messageId = id;
+    std::vector<uint8_t> f(wire::kCommonHeaderSize);
+    wire::encodeHeader(h, f.data());
+    f.insert(f.end(), body.begin(), body.end());
+    return f;
+}
+
+size_t pairFrames(const sim::Network& net, size_t from, uint8_t type) {
+    size_t n = 0;
+    for (const sim::Frame& f : net.log) {
+        wire::Header h;
+        size_t off;
+        if (f.from == from && wire::decodeHeader(f.data.data(), f.data.size(), h, off) && h.port == kSecurityPort &&
+            f.data.size() > off && f.data[off] == type)
+            n++;
+    }
+    return n;
+}
+
+}  // namespace
+
 TEST(pairing_hands_over_the_key) {
     SecureRig rig;
     size_t a = rig.add({}), b = rig.add({}), bystander = rig.add({});
@@ -865,6 +892,34 @@ TEST(pairing_hands_over_the_key) {
     CHECK(rig.sendWait(b, a, 1, pattern(500), reliable()) == Status::Ok);
     CHECK(inbox.meta.back().authenticated);
     CHECK(rig.sendWait(bystander, a, 1, pattern(5), reliable()) == Status::Rejected);
+}
+
+// A stranger that knows no pairing code sends a request and gets an offer,
+// then a forged proof tag. The member must send no key frame and
+// acceptPairing() must return AuthFailed.
+TEST(pairing_forged_proof_gets_no_key) {
+    SecureRig rig;
+    size_t a = rig.add(testKey(), true, "1234");
+    size_t stranger = rig.add({});  // its address only: it knows no code
+    Status ra = Status::Cancelled;
+    rig.sched.run({[&] { ra = rig.sec[a]->acceptPairing(4000); },
+                   [&] {
+                       rig.host.sleep(300);
+                       uint8_t priv[32], pub[32];
+                       for (int i = 0; i < 32; ++i) priv[i] = static_cast<uint8_t>(i + 1);
+                       crypto::x25519Base(pub, priv);
+                       std::vector<uint8_t> req(49, 7);
+                       req[0] = 3;  // kPairRequest
+                       std::copy(pub, pub + 32, req.begin() + 1);
+                       rig.net.inject(a, rig.net.mac(stranger), secFrame(100, req));
+                       rig.host.sleep(300);
+                       std::vector<uint8_t> proof(17, 0xAA);
+                       proof[0] = 5;  // kPairProof
+                       rig.net.inject(a, rig.net.mac(stranger), secFrame(101, proof));
+                   }});
+    CHECK(pairFrames(rig.net, a, 4) > 0);  // kPairOffer
+    CHECK_EQ(pairFrames(rig.net, a, 6), 0u);  // kPairKey: the key is never sent
+    CHECK(ra == Status::AuthFailed);
 }
 
 TEST(pairing_with_existing_key_and_code) {
