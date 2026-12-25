@@ -922,6 +922,24 @@ TEST(pairing_forged_proof_gets_no_key) {
     CHECK(ra == Status::AuthFailed);
 }
 
+// A request carrying an all-zero public key must get no offer, and
+// acceptPairing() must time out waiting for a real joiner.
+TEST(pairing_zero_public_key_gets_no_offer) {
+    SecureRig rig;
+    size_t a = rig.add(testKey(), true, "1234");
+    size_t stranger = rig.add({});
+    Status ra = Status::Cancelled;
+    rig.sched.run({[&] { ra = rig.sec[a]->acceptPairing(3000); },
+                   [&] {
+                       rig.host.sleep(300);
+                       std::vector<uint8_t> req(49, 0);
+                       req[0] = 3;  // kPairRequest, with an all-zero public key
+                       rig.net.inject(a, rig.net.mac(stranger), secFrame(100, req));
+                   }});
+    CHECK_EQ(pairFrames(rig.net, a, 4), 0u);  // kPairOffer: never sent
+    CHECK(ra == Status::Timeout);
+}
+
 TEST(pairing_with_existing_key_and_code) {
     SecureRig rig;
     size_t a = rig.add(testKey(), true, "correct horse"), b = rig.add({}, true, "correct horse");
