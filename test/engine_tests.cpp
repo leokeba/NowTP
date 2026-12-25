@@ -1210,3 +1210,16 @@ TEST(probe_recovered_peer_isnt_throttled_by_one_lost_frame) {
     CHECK(net.runUntil([&] { return second.done; }, 2000));
     CHECK(second.status == Status::Ok);
 }
+
+// Stub: an idle throttle must not wake the engine. Scenario: throttle a peer
+// with nothing queued for it, past the window; Engine::nextTick must name no
+// deadline for it (the next send wakes the engine instead).
+TEST(probe_idle_throttle_names_no_deadline) {
+    sim::Network net{7};
+    size_t a = net.addNode(), b = net.addNode();
+    net.engine(a).throttle(net.mac(b), net.now() + 1000);
+    net.run(2000);
+    Deadline d(net.now());
+    net.engine(a).nextTick(d);
+    CHECK(d.delay(60000) > 0);  // unset: no deadline, not merely a far one
+}
