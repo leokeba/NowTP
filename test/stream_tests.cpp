@@ -1825,3 +1825,31 @@ TEST(probe_stream_ignores_a_strangers_accept) {
     CHECK_EQ(reads, 0u);  // still offering: nothing read, nothing sent
 }
 
+
+// An offer's window must not hold more than 64 KiB of chunks
+// (kMaxHeldBytes in Streams::handleOffer, PROTOCOL.md "Stream size"):
+// (window - 1) * chunk is the held bytes, so window 66 at 1024-byte
+// chunks holds 65 KiB and is refused, while window 65 holds exactly
+// 64 KiB and is taken. Scenario: A injects both offers at B, which has
+// an acceptor; incoming() must stay 0 after the first, become 1 after
+// the second. (kOffer is 1; MsgType is private to Streams.)
+TEST(probe_offer_window_bytes_bounded) {
+    StreamRig rig;
+    size_t a = rig.add(), b = rig.add();
+    Received& r = rig.receiver();
+    rig.st[b]->onIncoming(collectInto(r));
+    auto offer = [&](uint32_t id, uint16_t chunk, uint8_t window) {
+        std::vector<uint8_t> f = streamFrame(1, id, static_cast<uint16_t>(id));
+        auto u32 = [&](uint32_t v) { for (int i = 0; i < 4; ++i) f.push_back(static_cast<uint8_t>(v >> (8 * i))); };
+        u32(100000);
+        u32(chunk);
+        f.push_back(0);
+        f.push_back(window);
+        rig.net.inject(b, rig.net.mac(a), f);
+    };
+    offer(5, 1024, 66);  // 65 * 1024 held: over 64 KiB
+    CHECK_EQ(rig.st[b]->incoming(), 0u);
+    offer(6, 1024, 65);  // 64 KiB exactly
+    CHECK_EQ(rig.st[b]->incoming(), 1u);
+}
+
