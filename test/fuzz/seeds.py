@@ -173,6 +173,15 @@ def seeds():
         bytes([STREAMRECV, 0, 0x00]) + u16(0) + bytes([0, 0]) + wait(20) + \
         bytes([ACK, 0, 0x00]) + u16(0) + bytes([1, 0]) + wait(20) + \
         bytes([ACK, 0, 0x00]) + u16(0) + bytes([0, 0]) + wait(20) + wait(20)
+    # streamack under the heap limit: same walk, mode byte HEAP_LIMIT and limits
+    # byte 0, so the Harness caps NowTP's operator new at heapUsed() + 4096.
+    # The progress callback runs inside NowTP's chunkDone (counted by the
+    # simulator), so this reaches that counted path under a limit by seed,
+    # not only by mutation; it must not allocate there.
+    s["streamack_heap"] = bytes([HEAP_LIMIT, 0]) + bytes([STREAM, 0]) + u16(300) + u16(150) + bytes([12, 0]) + wait(20) + \
+        bytes([STREAMRECV, 0, 0x00]) + u16(0) + bytes([0, 0]) + wait(20) + \
+        bytes([ACK, 0, 0x00]) + u16(0) + bytes([1, 0]) + wait(20) + \
+        bytes([ACK, 0, 0x00]) + u16(0) + bytes([0, 0]) + wait(20) + wait(20)
     # A pairing window with a request in it, and an attempt to join.
     req = bytes([3]) + bytes(range(32)) + bytes(range(16))
     s["pairing"] = bytes([KEY, 0]) + bytes([PAIR, 0, 0x80 | 20]) + message(1, SECURITY, req) + wait(20) + \
@@ -317,12 +326,21 @@ def check_offer_timeout_seed(data):
     assert total > 10000, f"stream_offer_timeout waits only {total} ms"
 
 
+def check_streamack_heap_seed(streamack, streamack_heap):
+    """streamack_heap must be streamack with only the mode byte changed to
+    HEAP_LIMIT (limits byte stays 0): the same STREAM op and accept/ack walk,
+    under the heap limit and nothing else."""
+    assert streamack_heap == bytes([HEAP_LIMIT, 0]) + streamack[2:], \
+        "streamack_heap must differ from streamack only in its mode byte"
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
     all_seeds = seeds()
     check_idle_timeout_seed(all_seeds["stream_idle_timeout"])
     check_offer_timeout_seed(all_seeds["stream_offer_timeout"])
+    check_streamack_heap_seed(all_seeds["streamack"], all_seeds["streamack_heap"])
     out = os.path.join(sys.argv[1], "frames")
     os.makedirs(out, exist_ok=True)
     for name, data in all_seeds.items():
