@@ -1766,3 +1766,42 @@ TEST(stream_retries_a_refused_chunk_by_time) {
     CHECK_EQ(testing::heapUsed(), before);
 }
 
+
+// A third node C forging a control frame for A's stream to B must not end it:
+// Streams::handle ends an outgoing stream on kReject/kAbort only when the
+// frame comes from the stream's destination (o->dst == m.src). Scenario:
+// A streams 20000 bytes to B, and after 30 ms C injects, for each of
+// kReject (3), kData (4), kEnd (5), kResult (6) and kAbort (7), a frame
+// carrying the stream's id; the transfer must still finish Ok with all bytes.
+// (MsgType is private to Streams, so the numbers are named here.)
+namespace {
+std::vector<uint8_t> streamFrame(uint8_t type, uint32_t id, uint16_t msgId) {
+    wire::Header h;
+    h.port = kStreamPort;
+    h.messageId = msgId;
+    std::vector<uint8_t> f(wire::kCommonHeaderSize);
+    wire::encodeHeader(h, f.data());
+    f.push_back(type);
+    for (int i = 0; i < 4; ++i) f.push_back(static_cast<uint8_t>(id >> (8 * i)));
+    return f;
+}
+}  // namespace
+TEST(probe_stream_ignores_a_strangers_reject) {
+    for (uint8_t type : {uint8_t(3), uint8_t(4), uint8_t(5), uint8_t(6), uint8_t(7)}) {
+        StreamRig rig;
+        size_t a = rig.add(), b = rig.add(), c = rig.add();
+        Received& r = rig.receiver();
+        Outcome& out = rig.outcome();
+        rig.st[b]->onIncoming(collectInto(r));
+        auto data = pattern(20000);
+        StreamReader reader = [&](uint32_t o, uint8_t* p, size_t n) { std::memcpy(p, data.data() + o, n); return true; };
+        uint32_t id = 0;
+        CHECK(rig.st[a]->send(rig.net.mac(b), static_cast<uint32_t>(data.size()), reader, out.handler(), StreamOptions(), rig.net.now(), &id) == Status::Ok);
+        rig.net.run(30);
+        rig.net.inject(a, rig.net.mac(c), streamFrame(type, id, 77));
+        CHECK(rig.net.runUntil([&] { return out.done; }, 20000));
+        CHECK(out.status == Status::Ok);
+        CHECK(r.data == data);
+    }
+}
+
