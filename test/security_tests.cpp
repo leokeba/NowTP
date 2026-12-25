@@ -385,6 +385,33 @@ TEST(secure_rejects_tampering_and_replays) {
     CHECK_EQ(inbox.messages.size(), 2u);
 }
 
+// A recording older than the 64-entry replay window: send one message and
+// record its frame, then send 80 more so the receiver's highest sequence
+// number moves at least 64 past the recorded one. Injecting the recording
+// under a fresh message id must deliver nothing and count one replay
+// rejection, even though the tag still verifies.
+TEST(secure_replay_older_than_window) {
+    SecureRig rig;
+    size_t a = rig.add(testKey()), b = rig.add(testKey());
+    Inbox inbox;
+    rig.net.engine(b).listen(1, inbox.handler());
+    CHECK(rig.sendWait(a, b, 1, pattern(40), reliable()) == Status::Ok);
+    CHECK_EQ(inbox.messages.size(), 1u);
+    std::vector<uint8_t> frame = rig.lastFrame(a, 1);
+    CHECK(!frame.empty());
+
+    for (int i = 0; i < 80; ++i)
+        CHECK(rig.sendWait(a, b, 1, pattern(40, static_cast<uint8_t>(i + 1)), reliable()) == Status::Ok);
+    CHECK_EQ(inbox.messages.size(), 81u);
+
+    uint32_t replaysBefore = rig.sec[b]->counters().replaysRejected;
+    std::vector<uint8_t> replay = frame;
+    replay[3] ^= 0x55;  // a fresh message id slips past duplicate suppression, not past the sequence check
+    rig.net.inject(b, rig.net.mac(a), replay);
+    CHECK_EQ(inbox.messages.size(), 81u);
+    CHECK_EQ(rig.sec[b]->counters().replaysRejected, replaysBefore + 1u);
+}
+
 // A response to a challenge carries the challenger's nonce, so anyone who
 // heard it can replay one: only the tag, which needs the key, tells.
 TEST(secure_forged_challenge_response_is_refused) {
