@@ -1040,6 +1040,42 @@ TEST(secure_pairing_recovers_when_the_key_is_lost) {
     CHECK(requests >= 2);     // so b asked again
 }
 
+// The first key frame from the member has one byte of its sealed key
+// changed. The joiner must refuse it on its tag, ask again, and still
+// pair successfully on the next round.
+TEST(pairing_tampered_key_is_refused) {
+    SecureRig rig;
+    size_t a = rig.add({}, true, "1234"), b = rig.add({}, true, "1234");
+    int tampered = 0;
+    std::vector<uint8_t> bad;
+    rig.net.dropIf = [&](const sim::Frame& f) {
+        wire::Header h;
+        size_t off;
+        if (!wire::decodeHeader(f.data.data(), f.data.size(), h, off) || f.data.size() <= off) return false;
+        if (h.port != kSecurityPort || f.from != a || f.data[off] != 6 || tampered) return false;  // kPairKey
+        tampered++;
+        bad = f.data;
+        bad[off + 5] ^= 0x40;  // a byte of the sealed key, not its length
+        return true;
+    };
+    rig.net.tickers.push_back(sim::Ticker([&](uint32_t) {
+        if (bad.empty()) return;
+        std::vector<uint8_t> f;
+        f.swap(bad);
+        rig.net.inject(b, rig.net.mac(a), f);
+    }, [&](Deadline& d) { d.in(1); }));
+    Status ra = Status::Cancelled, rb = Status::Cancelled;
+    rig.sched.run({[&] { ra = rig.sec[a]->acceptPairing(15000); },
+                   [&] {
+                       rig.host.sleep(300);  // the window opens first
+                       rb = rig.sec[b]->pair(15000);
+                   }});
+    CHECK_EQ(tampered, 1);
+    CHECK(ra == Status::Ok);
+    CHECK(rb == Status::Ok);
+    CHECK(rig.sec[a]->key() == rig.sec[b]->key());
+}
+
 // Challenges from unknown nodes land while a first-contact transfer is in
 // flight (the review's missing case). The sender answers every challenger,
 // the handshake with the receiver completes once, and the transfer goes on:
