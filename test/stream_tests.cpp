@@ -1805,3 +1805,23 @@ TEST(probe_stream_ignores_a_strangers_reject) {
     }
 }
 
+
+// A stranger's accept must not start a stream: Streams::handle moves an
+// outgoing stream from Offering to Sending only on kAccept (2) from its
+// destination (o->dst == m.src). Scenario: B is offline, so it never
+// answers A's offer; C injects a kAccept for the stream's id. After 50 ms
+// the sender must still be offering: no chunk read, nothing sent.
+TEST(probe_stream_ignores_a_strangers_accept) {
+    StreamRig rig;
+    size_t a = rig.add(), b = rig.add(), c = rig.add();
+    Outcome& out = rig.outcome();
+    rig.net.node(b).online = false;  // the receiver never answers the offer
+    size_t reads = 0;
+    StreamReader reader = [&](uint32_t, uint8_t* p, size_t n) { reads++; std::memset(p, 0, n); return true; };
+    uint32_t id = 0;
+    CHECK(rig.st[a]->send(rig.net.mac(b), 20000, reader, out.handler(), StreamOptions(), rig.net.now(), &id) == Status::Ok);
+    rig.net.inject(a, rig.net.mac(c), streamFrame(2, id, 77));
+    rig.net.run(50);
+    CHECK_EQ(reads, 0u);  // still offering: nothing read, nothing sent
+}
+
