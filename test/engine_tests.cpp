@@ -1186,3 +1186,27 @@ TEST(link_monitor_event_names_are_non_empty_and_unique) {
             CHECK(std::strcmp(toString(values[i]), toString(values[j])) != 0);
     CHECK(std::strcmp(toString(static_cast<LinkMonitor::Event>(255)), "?") == 0);
 }
+
+// A recovered peer must not stay throttled after one lost frame. The
+// throttle window lets the first message through and its delivery lifts the
+// throttle (Engine::frameSent); if the entry survived, the next lost frame
+// would re-arm the 5-minute dead-peer window instead of an ordinary short
+// backoff, and the second message would not finish within 2 s.
+TEST(probe_recovered_peer_isnt_throttled_by_one_lost_frame) {
+    sim::Network net{7};
+    size_t a = net.addNode(), b = net.addNode();
+    Inbox inbox;
+    net.engine(b).listen(1, inbox.handler());
+    net.engine(a).throttle(net.mac(b), net.now() + 1000);
+    net.run(1100);
+    static const uint8_t data[2] = {9, 9};
+    Outcome first, second;
+    net.engine(a).send(net.mac(b), 1, data, 2, reliable(), first.handler(), net.now());
+    CHECK(net.runUntil([&] { return first.done; }, 5000));
+    CHECK(first.status == Status::Ok);  // delivered: not dead any more
+    int drops = 0;  // one frame lost on the air: no MAC acknowledgement
+    net.linkModel = [&, a](size_t from, size_t, PhyRate, float) { return from == a && drops++ == 0 ? 1.0 : 0.0; };
+    net.engine(a).send(net.mac(b), 1, data, 2, reliable(), second.handler(), net.now());
+    CHECK(net.runUntil([&] { return second.done; }, 2000));
+    CHECK(second.status == Status::Ok);
+}
