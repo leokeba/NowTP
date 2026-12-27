@@ -1295,3 +1295,19 @@ TEST(channel_searches_after_weeks_without_needing_to) {
     fol.tick(now);
     CHECK(fol.searching());
 }
+
+// Weeks after the last Wi-Fi event, or the last refusal, a channel set isn't
+// held back again: the age of either passes 2^31 ms. An event stamped just
+// after the caller read the clock is recent all the same.
+TEST(channel_set_holds_do_not_come_back_after_weeks) {
+    const uint32_t at = 5000;
+    const uint32_t kDay = 24u * 3600 * 1000;
+    CHECK(channelHeld(at, at));
+    CHECK(channelHeld(at + kChannelDeferQuietMs - 1, at));
+    CHECK(!channelHeld(at + kChannelDeferQuietMs, at));
+    CHECK(!channelHeld(at + 24 * kDay, at));
+    CHECK(!channelHeld(at + 25 * kDay, at));
+    CHECK(!channelHeld(at + 49 * kDay, at));
+    CHECK(channelHeld(at - 3, at));
+    CHECK(!channelRefusalActive(true, at + 25 * kDay, at));
+}

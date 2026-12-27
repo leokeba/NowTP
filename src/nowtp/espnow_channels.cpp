@@ -65,7 +65,7 @@ void EspNowTransport::pollChannel(uint32_t now) {
         if (radio_.stationConnected || radio_.softApActive) {
             deferredChannel_ = 0;
         } else if (!channelRefusalActive(joining_.load(), now, refusedAtMs_.load()) &&
-                   static_cast<int32_t>(now - lastWifiEventMs_.load()) >= static_cast<int32_t>(kChannelDeferQuietMs)) {
+                   !channelHeld(now, lastWifiEventMs_.load())) {
             uint8_t ch = deferredChannel_;
             deferredChannel_ = 0;
             if (setChannel(ch) != Status::Ok) deferredChannel_ = ch;

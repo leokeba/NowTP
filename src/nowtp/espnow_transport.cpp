@@ -1628,9 +1628,7 @@ Status EspNowTransport::setChannel(uint8_t ch) {
     // has been quiet since the last Wi-Fi event the station turned out to be
     // idle and the set goes through — the same window that resolves the
     // deferred begin-time set.
-    if (!radio_.wifiStartedByNowTP &&
-        static_cast<int32_t>(nowMs() - lastWifiEventMs_.load()) < static_cast<int32_t>(kChannelDeferQuietMs))
-        return Status::LinkError;
+    if (!radio_.wifiStartedByNowTP && channelHeld(nowMs(), lastWifiEventMs_.load())) return Status::LinkError;
     esp_err_t err = esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE);
     if (err != ESP_OK) {
         // "STA is scanning or connecting ... cannot set channel": calling again

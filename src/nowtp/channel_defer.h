@@ -15,13 +15,21 @@ namespace nowtp {
 // refused (and could break the join).
 constexpr uint32_t kChannelDeferQuietMs = 30000;
 
+/// Whether what happened at `atMs` (a Wi-Fi event, a refusal) still holds
+/// channel sets back at `nowMs`: for kChannelDeferQuietMs after it. The age is
+/// unsigned: these times are not refreshed, and a signed one would turn
+/// negative, so recent, for weeks once it passes 2^31 ms. An event another
+/// task stamped just after the caller read the clock is recent too.
+inline bool channelHeld(uint32_t nowMs, uint32_t atMs) {
+    return nowMs - atMs < kChannelDeferQuietMs || atMs - nowMs < kChannelDeferQuietMs;
+}
+
 /// Whether a channel set refused at `refusedAtMs` still blocks a set at
 /// `nowMs`: the refusal counts for kChannelDeferQuietMs after it, so a
 /// refusal during a plain scan expires instead of waiting for a station
-/// event. The signed difference keeps the test correct when the wrapping
-/// uint32_t ms clock passes through zero between refusal and now.
+/// event.
 inline bool channelRefusalActive(bool refused, uint32_t nowMs, uint32_t refusedAtMs) {
-    return refused && static_cast<int32_t>(nowMs - refusedAtMs) < static_cast<int32_t>(kChannelDeferQuietMs);
+    return refused && channelHeld(nowMs, refusedAtMs);
 }
 
 }  // namespace nowtp
