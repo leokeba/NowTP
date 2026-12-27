@@ -68,6 +68,9 @@ struct SendOptions {
     /// Passed to the port's completion observer (Engine::observeCompletions())
     /// when the message is sent without its own handler.
     uint32_t tag = 0;
+    /// sendBuffer() only: refused with QueueFull, the buffer stays the
+    /// caller's, to be sent again, instead of being freed.
+    bool keepWhenFull = false;
 };
 
 /// A received message. `data` is only valid during the receive callback,

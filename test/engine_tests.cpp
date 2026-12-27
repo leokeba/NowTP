@@ -420,6 +420,38 @@ TEST(send_buffer_returns_no_memory_when_realloc_fails) {
     CHECK(st == Status::NoMemory);
 }
 
+// With keepWhenFull, a buffer refused because the queue is full stays the
+// caller's, unchanged, and can be sent again; without, it is freed (the
+// sanitizer's leak check, and its double-free check, tell).
+TEST(send_buffer_stays_with_the_caller_when_the_queue_is_full) {
+    sim::Network net;
+    size_t a = net.addNode(), b = net.addNode();
+    Inbox inbox;
+    net.engine(b).listen(1, inbox.handler());
+    auto msg = pattern(600);
+    auto buffer = [&msg] {
+        uint8_t* buf = static_cast<uint8_t*>(std::malloc(msg.size() + kSendOverhead));
+        std::memcpy(buf, msg.data(), msg.size());
+        return buf;
+    };
+    auto send = [&](uint8_t* buf, const SendOptions& options) {
+        return net.engine(a).sendBuffer(net.mac(b), 1, buf, msg.size(), msg.size() + kSendOverhead, options, nullptr,
+                                        net.now());
+    };
+    SendOptions keep = reliable();
+    keep.keepWhenFull = true;
+    size_t queued = net.engine(a).config().maxTxMessagesPerPeer;
+    for (size_t i = 0; i < queued; ++i) CHECK(send(buffer(), keep) == Status::Ok);
+    CHECK(send(buffer(), reliable()) == Status::QueueFull);
+    uint8_t* kept = buffer();
+    CHECK(send(kept, keep) == Status::QueueFull);
+    CHECK(std::memcmp(kept, msg.data(), msg.size()) == 0);
+    CHECK(net.runUntil([&] { return inbox.messages.size() == queued; }));
+    net.run(50);  // acknowledged
+    CHECK(send(kept, keep) == Status::Ok);
+    CHECK(net.runUntil([&] { return inbox.messages.size() == queued + 1; }));
+}
+
 // When the radio reports a queued control frame as busy (QueueFull), the
 // engine must hold it and back off rather than discard it: the ack goes out
 // once the link frees up, and the sender's message completes normally.

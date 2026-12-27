@@ -13,18 +13,22 @@ namespace nowtp {
 Status Engine::send(const Mac& dst, uint8_t port, const uint8_t* data, size_t len, const SendOptions& options,
                     CompletionHandler done, uint32_t now, uint32_t* messageId) {
     if (data == nullptr && len > 0) return Status::InvalidArgument;
-    return queue(dst, port, data, Bytes(), len, 0, options, std::move(done), now, messageId);
+    Bytes none;
+    return queue(dst, port, data, none, len, 0, options, std::move(done), now, messageId);
 }
 
 Status Engine::sendBuffer(const Mac& dst, uint8_t port, uint8_t* buffer, size_t len, size_t capacity,
                           const SendOptions& options, CompletionHandler done, uint32_t now) {
     Bytes owned(buffer);
     if (!owned || capacity < len) return Status::InvalidArgument;
-    return queue(dst, port, nullptr, std::move(owned), len, capacity, options, std::move(done), now);
+    Status st = queue(dst, port, nullptr, owned, len, capacity, options, std::move(done), now);
+    if (st == Status::QueueFull && options.keepWhenFull) owned.release();
+    return st;
 }
 
-// The payload is `data`, copied, or the first `len` bytes of `owned`.
-Status Engine::queue(const Mac& dst, uint8_t port, const uint8_t* data, Bytes owned, size_t len, size_t capacity,
+// The payload is `data`, copied, or the first `len` bytes of `owned`, left as
+// it was when the queue is full.
+Status Engine::queue(const Mac& dst, uint8_t port, const uint8_t* data, Bytes& owned, size_t len, size_t capacity,
                      const SendOptions& options, CompletionHandler done, uint32_t now, uint32_t* messageId) {
     now_ = now;
     if (options.reliable && dst.isBroadcast()) return Status::InvalidArgument;

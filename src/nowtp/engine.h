@@ -147,7 +147,7 @@ public:
     /// whose first `len` are the payload. With capacity >= len + kSendOverhead
     /// it is used without a copy (the payload moves up by kSendHeadroom);
     /// otherwise it is realloc()ed. It is freed in every case, including when
-    /// an error is returned.
+    /// an error is returned, except by SendOptions::keepWhenFull.
     Status sendBuffer(const Mac& dst, uint8_t port, uint8_t* buffer, size_t len, size_t capacity,
                       const SendOptions& options, CompletionHandler done, uint32_t nowMs);
 
@@ -328,7 +328,7 @@ private:
                         size_t& len);
     bool fitFrames(TxMessage& tx);
     void frameSent(bool delivered, uint32_t now, uint64_t sentUs);
-    Status queue(const Mac& dst, uint8_t port, const uint8_t* data, Bytes owned, size_t len, size_t capacity,
+    Status queue(const Mac& dst, uint8_t port, const uint8_t* data, Bytes& owned, size_t len, size_t capacity,
                  const SendOptions& options, CompletionHandler done, uint32_t now, uint32_t* messageId = nullptr);
     void finish(TxMessage* tx, Status status);
     void flushCompletions();
