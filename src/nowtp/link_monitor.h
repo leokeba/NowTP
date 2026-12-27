@@ -70,6 +70,7 @@ private:
         uint16_t failures;
         bool warned;
         bool dead;  // FallbackFailed: never answered at any power; see markDead()
+        bool probe;  // dead, and not heard since: the next frame heard lets one of ours through
     };
     struct Check {
         uint32_t id;  // the completion captures it (with `this`: nothing to allocate)
@@ -102,6 +103,7 @@ private:
     Health* addHealth(const Mac& mac, uint32_t now);
     void startFallback(const Mac& peer, uint32_t now);
     void markDead(const Mac& peer, uint32_t now);
+    void revive(Health& h);
     void sendFallbackPing(uint32_t now);
     void onFallbackPing(Status status);
     void onCheck(uint32_t id, Status status);

@@ -853,6 +853,86 @@ TEST(dead_peer_re_found_after_silence_gets_a_fresh_chance) {
     CHECK(rig.net.runUntil([&] { return rig.framesToB > 0; }, 2000));
 }
 
+// The transport tells the monitor of a frame before the engine, and Discovery
+// Founds a peer from inside the engine: heard() always comes just before
+// found(). A dead peer back after a long silence is then no longer silent when
+// it is Found, and must get its fresh chance all the same.
+TEST(dead_peer_back_after_silence_gets_its_messages) {
+    MonitorRig rig;
+    size_t dead = rig.b;
+    bool healthy = false;
+    rig.net.linkModel = [dead, &healthy](size_t from, size_t to, PhyRate, float) {
+        return !healthy && from != dead && to == dead ? 1.0 : 0.0;
+    };
+    rig.aTalks = true;
+    CHECK(rig.net.runUntil([&] { return rig.count(LinkMonitor::Event::FallbackFailed) > 0; }, 30000));
+    rig.aTalks = false;
+    rig.net.run(5000);
+    rig.bAnnounces = false;
+    rig.net.run(8000);  // past Discovery's peer timeout: Lost
+    healthy = true;
+    rig.monitor->heard(rig.net.mac(rig.b), rig.net.now());  // its first announcement, in the transport's order
+    rig.monitor->found(rig.net.mac(rig.b), rig.net.now());
+    Outcome out;
+    static const uint8_t data[2] = {9, 9};
+    rig.net.engine(rig.a).send(rig.net.mac(rig.b), 1, data, sizeof(data), SendOptions(), out.handler(),
+                               rig.net.now());
+    CHECK(rig.net.runUntil([&] { return out.done; }, 1500));
+    CHECK(out.status == Status::Ok);
+}
+
+// Acks are control frames, which a throttle doesn't hold: one the dead peer
+// acknowledges proves that it hears us, and lifts the throttle with the mark.
+TEST(dead_peer_that_takes_our_ack_is_not_throttled) {
+    MonitorRig rig;
+    size_t dead = rig.b;
+    bool healthy = false;
+    rig.net.linkModel = [dead, &healthy](size_t from, size_t to, PhyRate, float) {
+        return !healthy && from != dead && to == dead ? 1.0 : 0.0;
+    };
+    Inbox inbox;
+    rig.net.engine(rig.a).listen(2, inbox.handler());
+    rig.aTalks = true;
+    CHECK(rig.net.runUntil([&] { return rig.count(LinkMonitor::Event::FallbackFailed) > 0; }, 30000));
+    rig.net.run(5000);
+    rig.aTalks = false;
+    rig.net.run(5000);
+    healthy = true;
+    static const uint8_t data[2] = {9, 9};
+    Outcome in, out;
+    rig.net.engine(rig.b).send(rig.net.mac(rig.a), 2, data, sizeof(data), reliable(), in.handler(), rig.net.now());
+    CHECK(rig.net.runUntil([&] { return in.done; }, 1500));
+    CHECK(in.status == Status::Ok);  // our ack reached it
+    rig.net.engine(rig.a).send(rig.net.mac(rig.b), 1, data, sizeof(data), SendOptions(), out.handler(),
+                               rig.net.now());
+    CHECK(rig.net.runUntil([&] { return out.done; }, 1500));
+    CHECK(out.status == Status::Ok);
+}
+
+// A peer away for the whole search (a reboot takes a few seconds) is taken
+// for dead, but isn't Lost when it comes back: the first frame heard from it
+// lets one of ours through, rather than none for the rest of the window.
+TEST(peer_away_during_the_whole_search_is_reached_when_back) {
+    MonitorRig rig;
+    rig.aTalks = true;
+    rig.net.run(1000);
+    rig.net.node(rig.b).online = false;
+    uint32_t left = rig.net.now();
+    CHECK(rig.net.runUntil([&] { return rig.count(LinkMonitor::Event::FallbackStarted) > 0; }, 5000));
+    rig.aTalks = false;
+    CHECK(rig.net.runUntil([&] { return rig.count(LinkMonitor::Event::FallbackFailed) > 0; }, 30000));
+    CHECK(rig.net.now() - left < 7000);  // not Lost: no Found when it is back
+    rig.net.run(200);
+    rig.net.node(rig.b).online = true;
+    rig.net.run(400);  // it announces itself
+    Outcome out;
+    static const uint8_t data[2] = {9, 9};
+    rig.net.engine(rig.a).send(rig.net.mac(rig.b), 1, data, sizeof(data), SendOptions(), out.handler(),
+                               rig.net.now());
+    CHECK(rig.net.runUntil([&] { return out.done; }, 1500));
+    CHECK(out.status == Status::Ok);
+}
+
 // Eight dead peers throttled (as LinkMonitor's FallbackFailed throttles them)
 // must not fill the table that ordinary failing destinations back off in:
 // the ninth failing destination still slows to its backoff window, and a

@@ -68,7 +68,7 @@ LinkMonitor::Health* LinkMonitor::addHealth(const Mac& mac, uint32_t now) {
     } else {
         healthCount_++;
     }
-    Health fresh = {mac, now, 0, false, false};
+    Health fresh = {mac, now, 0, false, false, false};
     health_[i] = fresh;
     return &health_[i];
 }
@@ -76,6 +76,19 @@ LinkMonitor::Health* LinkMonitor::addHealth(const Mac& mac, uint32_t now) {
 void LinkMonitor::heard(const Mac& peer, uint32_t now) {
     Health* h = health(peer);
     if (!h) h = addHealth(peer, now);
+    if (h->dead) {
+        // Judged here, on the first frame after the silence: by the time
+        // Discovery Founds the peer from it, it was heard just now.
+        if (now - h->lastHeardMs >= kDeadSilenceMs) {
+            revive(*h);
+        } else if (h->probe) {
+            // It may have been away for the whole search (a reboot), and back
+            // before it was Lost: one frame may go to see, and a failure
+            // throttles it again.
+            h->probe = false;
+            engine_.throttle(peer, now);
+        }
+    }
     h->lastHeardMs = now;
 }
 
@@ -85,7 +98,9 @@ void LinkMonitor::sent(const Mac& peer, bool delivered, uint32_t now) {
     if (!h) return;  // never heard from it: an absent peer, not a one-way link
     if (delivered) {
         h->failures = 0;
-        h->dead = false;  // it answers us again: not dead (the engine lifted its throttle itself)
+        // It answers us again. The engine lifts its throttle itself for a
+        // message's frame, but not for an ack of ours, which it doesn't hold.
+        if (h->dead) revive(*h);
         return;
     }
     if (++h->failures < kOneWayFailures) return;
@@ -108,12 +123,12 @@ void LinkMonitor::found(const Mac& peer, uint32_t now) {
     if (!powerFallback_ || checkCount_ == kMaxChecks) return;
     if (Health* h = health(peer)) {
         if (h->dead) {
-            if (static_cast<int32_t>(now - h->lastHeardMs) < static_cast<int32_t>(kDeadSilenceMs)) return;
+            if (now - h->lastHeardMs < kDeadSilenceMs) return;
             // Silent long enough to be Found again (Discovery only Founds a
             // first announcement or one after a Lost): a fresh chance — lift
             // the dead mark and the engine's throttle, and check it again.
-            h->dead = false;
-            engine_.unthrottle(peer);
+            // Usually heard() did, with the frame that made it Found.
+            revive(*h);
         }
     }
     Check c = {nextCheckId_++, peer, kCheckPings, false, now};
@@ -126,8 +141,13 @@ void LinkMonitor::found(const Mac& peer, uint32_t now) {
 // and found() skips its check pings until it acknowledges or goes silent
 // long enough to be Found again.
 void LinkMonitor::markDead(const Mac& peer, uint32_t now) {
-    if (Health* h = health(peer)) h->dead = true;
+    if (Health* h = health(peer)) h->dead = h->probe = true;
     engine_.throttle(peer, now + kDeadRetryMs);
+}
+
+void LinkMonitor::revive(Health& h) {
+    h.dead = h.probe = false;
+    engine_.unthrottle(h.mac);
 }
 
 void LinkMonitor::startFallback(const Mac& peer, uint32_t now) {
