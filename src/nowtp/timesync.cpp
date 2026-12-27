@@ -1371,14 +1371,18 @@ void EngineTimeCarrier::peerEvent(PeerEvent event, const PeerInfo& peer) {
     e.kind = kOffered;
     e.flags = flags;
     e.device = device;
-    if (push(e) && wake_) wake_();
+    if (!push(e)) {
+        offersLost_.store(true, std::memory_order_release);
+        return;
+    }
+    if (wake_) wake_();
 }
 
 void EngineTimeCarrier::poll(TimeSync& core) {
     if (!inbox_) return;
     for (;;) {
         uint8_t head = head_.load(std::memory_order_relaxed);
-        if (head == tail_.load(std::memory_order_acquire)) return;
+        if (head == tail_.load(std::memory_order_acquire)) break;
         Entry e = inbox_[head];
         head_.store(static_cast<uint8_t>((head + 1) % kInbox), std::memory_order_release);
         switch (e.kind) {
@@ -1399,10 +1403,42 @@ void EngineTimeCarrier::poll(TimeSync& core) {
                 break;
         }
     }
+    if (offersLost_.exchange(false, std::memory_order_acq_rel)) offerAll(core);
+}
+
+// One peer at a time, as the core may call back into us (announce()), which
+// takes the guard. A peer that changes meanwhile is reported as usual.
+void EngineTimeCarrier::offerAll(TimeSync& core) {
+    for (size_t i = 0;; ++i) {
+        bool attached = false;
+        bool found = false;
+        Mac device;
+        bool acting = false, candidate = false, synced = false;
+        if (guard_ && !guard_->enter()) return;
+        if (engine_ && discovery_) {
+            attached = true;
+            size_t k = 0;
+            discovery_->forEachPeer([&](const PeerInfo& p) {
+                if (k++ != i) return;
+                found = true;
+                device = deviceIds_ ? p.deviceId : p.mac;
+                acting = p.timeReference;
+                candidate = p.timeCandidate;
+                synced = p.timeSynced;
+            });
+        }
+        if (guard_) guard_->leave();
+        if (!attached) return;  // detached: its reset clears the offers
+        // First, what we reported of peers that are gone.
+        if (i == 0) core.withdrawAll(*this, core.nowMs());
+        if (!found) return;
+        core.offer(*this, device, acting, candidate, synced, core.nowMs());
+    }
 }
 
 bool EngineTimeCarrier::pending() const {
-    return inbox_ && head_.load(std::memory_order_relaxed) != tail_.load(std::memory_order_acquire);
+    return inbox_ && (head_.load(std::memory_order_relaxed) != tail_.load(std::memory_order_acquire) ||
+                      offersLost_.load(std::memory_order_acquire));
 }
 
 Status EngineTimeCarrier::send(const Mac& device, const uint8_t* data, size_t len, uint32_t* token) {

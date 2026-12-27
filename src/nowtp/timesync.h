@@ -445,7 +445,8 @@ public:
     /// Queues what arrives (up to 16 datagrams, reports and offers) for the
     /// core's poll(), and calls `wake` (in the engine's task, with its lock
     /// held; it must not wait for the core) when it queued something. False
-    /// on a short heap.
+    /// on a short heap. A datagram or report that finds the queue full is
+    /// lost; after a lost offer, poll() takes all of them from discovery.
     bool setQueued(std::function<void()> wake);
     void setGuard(CarrierGuard* guard) { guard_ = guard; }
     /// The engine's clock (ms) for sends from another task; none: Engine::now().
@@ -486,6 +487,8 @@ private:
     void left(uint32_t token, uint64_t txUs);
     /// Queues an entry; false if full (dropped).
     bool push(const Entry& e);
+    /// Gives the core every peer's offer afresh, from discovery's table.
+    void offerAll(TimeSync& core);
 
     Engine* engine_ = nullptr;
     Discovery* discovery_ = nullptr;
@@ -499,6 +502,7 @@ private:
     std::atomic<uint8_t> head_;  // next entry to deliver (the core's task)
     std::atomic<uint8_t> tail_;  // next free slot (the engine's task)
     bool resetDue_ = false;      // a reset that found the queue full goes ahead of the next entry
+    std::atomic<bool> offersLost_{false};  // an offer was dropped: discovery reports it only once
     uint32_t dropped_ = 0;
 };
 

@@ -1751,6 +1751,50 @@ TEST(timesync_a_full_inbox_drops_and_flushes_its_reset) {
     CHECK(rig.carrier(f).empty());
 }
 
+TEST(timesync_an_offer_lost_to_a_full_inbox_is_made_up_for) {
+    // f's TimeSync is held up while a big network answers: the inbox is full
+    // when the reference is found. Discovery reports it once, so the carrier
+    // has to ask it again.
+    CarrierRig rig;
+    size_t ref = rig.add(TimeRole::Reference, 8000000000ull, 0), f = rig.add(TimeRole::Follow, 1234ull, 30e-6);
+    rig.addRadio(ref);
+    EngineTimeCarrier& c = rig.addRadio(f);
+    CountingGuard guard;
+    CHECK(c.setQueued(nullptr));
+    c.setGuard(&guard);
+    rig.start();
+    auto fill = [&] {
+        for (uint8_t k = 0; k < 15; ++k) {
+            PeerInfo p;
+            p.mac = p.deviceId = deviceMac(static_cast<uint8_t>(0x80 + k));
+            c.peerEvent(PeerEvent::Found, p);
+        }
+    };
+    auto offered = [&] {
+        const PeerInfo* p = rig.disc[f]->find(rig.net.mac(ref));
+        return p && p->timeReference && p->timeSynced;
+    };
+    for (int i = 0; i < 5000 && !offered(); ++i) {
+        fill();
+        rig.net.run(1);
+    }
+    CHECK(offered());
+    CHECK(c.dropped() > 0);
+    CHECK(rig.net.runUntil([&] { return rig.ts[f]->synced(); }, 10000));
+
+    // Lost in the same way: it is no longer followed.
+    rig.net.node(ref).online = false;
+    for (int i = 0; i < 60000 && rig.disc[f]->find(rig.net.mac(ref)); ++i) {
+        fill();
+        rig.net.run(1);
+    }
+    CHECK(rig.disc[f]->find(rig.net.mac(ref)) == nullptr);
+    rig.net.run(10);
+    CHECK(rig.carrier(f).empty());
+    CHECK(!c.pending());
+    CHECK_EQ(guard.depth, 0);
+}
+
 TEST(timesync_network_time_reads_from_another_task) {
     // Rounds update the estimate while another thread converts: every read
     // sees one whole estimate (a torn one, mixing two rounds, would be off by
