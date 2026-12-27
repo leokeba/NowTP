@@ -1794,3 +1794,33 @@ TEST(time_role_names_are_non_empty_and_unique) {
             CHECK(std::strcmp(toString(values[i]), toString(values[j])) != 0);
     CHECK(std::strcmp(toString(static_cast<TimeRole>(255)), "?") == 0);
 }
+
+// A follower gone for good is measured until it has been silent for 30 s, not
+// again from 2^31 ms (24.8 days) later on, when its last request would seem
+// to lie ahead.
+TEST(timesync_does_not_measure_a_follower_gone_for_weeks) {
+    TimeRig rig;
+    size_t ref = rig.add(true, 8000000000ull, 0), f = rig.add(false, 1234ull, 30e-6);
+    rig.start();
+    CHECK(rig.net.runUntil([&] { return rig.ts[f]->synced(); }, 20000));
+    rig.net.run(20000);
+    auto measured = [&] {
+        size_t n = 0;
+        for (const sim::Frame& fr : rig.net.log) {
+            if (fr.from == ref && fr.dst == rig.net.mac(f) && fr.data.size() > 5 && fr.data[2] == kTimeSyncPort &&
+                fr.data[5] == 1) {
+                n++;
+            }
+        }
+        return n;
+    };
+    CHECK(measured() > 0);  // its rounds are what this is about
+    rig.net.node(f).online = false;
+    uint32_t gone = rig.net.now();
+    rig.net.run(60000);
+    size_t before = measured();
+    rig.net.skipDays(24);
+    rig.net.skip(gone + 0x80000000u - rig.net.now());
+    rig.net.run(120000);
+    CHECK_EQ(measured(), before);
+}

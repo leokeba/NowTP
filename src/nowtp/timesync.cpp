@@ -655,8 +655,12 @@ void TimeSync::tick(uint32_t now) {
             // round in the other direction (see calibrate()).
             Answer* due = nullptr;
             for (Answer& a : answers_) {
-                if (!a.used || !a.calibrateEveryMs || !reached(now, a.nextCalibrationMs)) continue;
-                if (reached(now, a.lastMs + kRequesterTimeoutMs)) continue;
+                if (!a.used || !a.calibrateEveryMs) continue;
+                if (reached(now, a.lastMs + kRequesterTimeoutMs)) {
+                    a.calibrateEveryMs = 0;  // for good: lastMs would seem to lie ahead after 2^31 ms
+                    continue;
+                }
+                if (!reached(now, a.nextCalibrationMs)) continue;
                 if (!due || static_cast<int32_t>(a.nextCalibrationMs - due->nextCalibrationMs) < 0) due = &a;
             }
             if (!due) {
@@ -797,11 +801,11 @@ void TimeSync::handle(size_t link, const Mac& from, const uint8_t* d, size_t len
             slot->to = from;
             slot->link = static_cast<uint8_t>(link);
             slot->index = kNoIndex;
-            slot->nextCalibrationMs = now_ + 2000;
         }
         slot->lastMs = now_;
         // Calibration rounds asked for, served while we act as the reference.
         uint32_t every = len >= 12 ? static_cast<uint32_t>(d[11]) * 1000 : 0;
+        if (!slot->calibrateEveryMs) slot->nextCalibrationMs = now_ + 2000;  // new, or asks again
         slot->calibrateEveryMs = every ? std::max(every, kMinCalibrationMs) : 0;
         // type | round | index | t1 (echoed) | t2 | t3 | previous round | index | its send time
         uint8_t out[kResponseSize];
