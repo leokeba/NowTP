@@ -1311,3 +1311,44 @@ TEST(channel_set_holds_do_not_come_back_after_weeks) {
     CHECK(channelHeld(at - 3, at));
     CHECK(!channelRefusalActive(true, at + 25 * kDay, at));
 }
+
+// While the station scans, the driver's channel is the one the scan passes.
+// Passing the channel a pin waits for is not arriving there: the pin's
+// channel set still has to be made once the scan ends.
+TEST(channel_deferred_pin_outlives_a_scan_passing_its_channel) {
+    sim::Network net{5};
+    size_t node = net.addNode();
+    sim::SimRadio& radio = net.node(node).radio;
+    radio.chan = 5;
+    Discovery disc(net.engine(node), DiscoveryConfig(), 250, [] { return 0u; });
+    ChannelFollower fol(disc, radio, ChannelConfig());
+    disc.start(net.now());
+    disc.setChannelInfo(5, false, net.now());  // ours, as the transport knows it
+    fol.start(net.now());
+    auto run = [&](uint32_t ms) {
+        for (uint32_t i = 0; i < ms; ++i) {
+            net.run(1);
+            fol.tick(net.now());
+        }
+    };
+    radio.joining = true;
+    CHECK(fol.pin(9, net.now()) == Status::Ok);
+    run(50);
+    radio.chan = 9;  // the scan passes
+    run(100);
+    radio.chan = 5;
+    radio.joining = false;
+    run(3000);
+    CHECK_EQ(radio.chan, 9);
+
+    // Nor is a pin made while the scan is on its channel done with.
+    radio.joining = true;
+    radio.chan = 3;
+    CHECK(fol.pin(3, net.now()) == Status::Ok);
+    run(50);
+    radio.chan = 9;
+    radio.joining = false;
+    run(3000);
+    CHECK_EQ(radio.chan, 3);
+    CHECK_EQ(fol.pinned(), 3);
+}

@@ -171,6 +171,7 @@ public:
 private:
     bool free() const;
     bool here(const PeerInfo& peer) const;
+    bool on(uint8_t channel) const;
     bool leads(const PeerInfo& peer) const;
     const PeerInfo* findLeader() const;
     bool anchorPresent() const;

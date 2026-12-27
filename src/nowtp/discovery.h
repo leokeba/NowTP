@@ -120,6 +120,8 @@ public:
     /// once, asking who is there, rather than the channel we left until the
     /// owner's next setChannelInfo(). The anchor flag stays as it was.
     void arrived(uint8_t channel, uint32_t nowMs);
+    /// The channel this node announces as its own; 0 before it is known.
+    uint8_t channel() const { return channel_; }
     void setTimeReference(bool reference, uint32_t nowMs);
     /// What this node announces about network time (see TimeSync), with the
     /// next announcement.

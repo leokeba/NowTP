@@ -88,6 +88,13 @@ bool ChannelFollower::here(const PeerInfo& p) const {
     return p.channel == 0 || p.channel == radio_.channel();
 }
 
+// Whether we live on `channel`. The radio's channel alone doesn't tell: while
+// the station scans, it is the one the scan passes.
+bool ChannelFollower::on(uint8_t channel) const {
+    uint8_t ours = discovery_.channel();
+    return radio_.channel() == channel && (ours == 0 || ours == channel);
+}
+
 bool ChannelFollower::leads(const PeerInfo& p) const {
     return hasLeader_ && (p.mac == leader_ || p.deviceId == leader_);
 }
@@ -275,7 +282,7 @@ void ChannelFollower::retryDeferred(uint32_t now) {
         deferred_ = 0;
         return;
     }
-    if (radio_.channel() == deferred_) {
+    if (on(deferred_)) {
         deferred_ = 0;  // the channel we wanted is ours already
         return;
     }
@@ -322,7 +329,7 @@ Status ChannelFollower::pin(uint8_t channel, uint32_t now) {
         searching_ = false;
     }
     sweepDue_ = false;
-    if (channel != radio_.channel()) {
+    if (!on(channel)) {
         Status st = radio_.setChannel(channel);
         if (st != Status::Ok) {
             if (st != Status::LinkError) return st;
