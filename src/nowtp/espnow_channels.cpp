@@ -156,6 +156,8 @@ Status EspNowTransport::moveToChannel(uint8_t ch) {
     if (st != Status::Ok) return st;
     if (channelFixed()) return Status::InvalidState;
     if (ch == channel()) return Status::Ok;
+    // Before the notice: the peers would go, and we would stay.
+    if (channelSetHeld()) return Status::LinkError;
     if (discovery_) {
         st = sendMoveNotice(ch);
         if (st != Status::Ok) return st;

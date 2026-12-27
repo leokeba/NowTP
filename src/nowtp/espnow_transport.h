@@ -292,7 +292,9 @@ public:
     // --- Channels --------------------------------------------------------------
     /// Tells peers we are moving to `channel`, then switches to it; peers that
     /// follow (EspNowConfig::channel) come along. Fails with InvalidState when
-    /// an access point fixes our channel. Blocks for up to ~300 ms.
+    /// an access point fixes our channel, and with LinkError, before telling
+    /// anyone, while the station may be scanning or joining (up to 30 s after
+    /// a Wi-Fi event). Blocks for up to ~300 ms.
     Status moveToChannel(uint8_t channel);
     /// Tells peers we are about to move to `channel` without switching: call it
     /// before connecting the station to an access point on another channel, or
@@ -424,6 +426,7 @@ public:
     bool longRange() const override;
     Status setLongRange(bool enabled) override;
     bool channelFixed() const override;
+    bool channelSetHeld() const;
 
     // --- Diagnostics (blocking; call from an application task) ---------------
     /// Round trip to a peer's diagnostics, falling back to lower power if needed.

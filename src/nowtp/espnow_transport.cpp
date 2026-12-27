@@ -1610,14 +1610,13 @@ bool EspNowTransport::channelFixed() const {
     return mode == WIFI_MODE_STA && stationConnected();
 }
 
-Status EspNowTransport::setChannel(uint8_t ch) {
-    if (!started_) return Status::InvalidState;
-    if (channelFixed()) return Status::InvalidState;
+// Whether setChannel() would refuse for now, without asking the driver.
+bool EspNowTransport::channelSetHeld() const {
     // The driver refused a set recently (the station may be joining): stop
     // calling it while the refusal is active; it expires after
     // kChannelDeferQuietMs, so a plain scan's refusal does not block later
     // sets until a station event.
-    if (channelRefusalActive(joining_.load(), nowMs(), refusedAtMs_.load())) return Status::LinkError;
+    if (channelRefusalActive(joining_.load(), nowMs(), refusedAtMs_.load())) return true;
     // STA mode with the station down (channelFixed() above covers the
     // connected and soft-AP cases): the application owns Wi-Fi and the station
     // may be scanning or connecting, which is silent until an event. The driver
@@ -1628,7 +1627,13 @@ Status EspNowTransport::setChannel(uint8_t ch) {
     // has been quiet since the last Wi-Fi event the station turned out to be
     // idle and the set goes through — the same window that resolves the
     // deferred begin-time set.
-    if (!radio_.wifiStartedByNowTP && channelHeld(nowMs(), lastWifiEventMs_.load())) return Status::LinkError;
+    return !radio_.wifiStartedByNowTP && channelHeld(nowMs(), lastWifiEventMs_.load());
+}
+
+Status EspNowTransport::setChannel(uint8_t ch) {
+    if (!started_) return Status::InvalidState;
+    if (channelFixed()) return Status::InvalidState;
+    if (channelSetHeld()) return Status::LinkError;
     esp_err_t err = esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE);
     if (err != ESP_OK) {
         // "STA is scanning or connecting ... cannot set channel": calling again
