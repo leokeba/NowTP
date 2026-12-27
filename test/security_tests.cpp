@@ -1148,3 +1148,33 @@ TEST(secure_challenge_mid_transfer) {
     CHECK_EQ(rig.sec[b]->counters().epochsVerified, 1u);     // the handshake itself, once
     CHECK_EQ(rig.sec[b]->counters().forgeriesRejected, 0u);
 }
+
+// A peer verified more than 2^31 ms ago (24.8 days) reboots: its new epoch is
+// a reboot, not a replay of an old one, so it is challenged and heard again.
+TEST(secure_peer_verified_weeks_ago_is_heard_after_a_reboot) {
+    SecureRig rig;
+    size_t a = rig.add(testKey()), b = rig.add(testKey());
+    Inbox inbox;
+    rig.net.engine(b).listen(1, inbox.handler());
+    CHECK(rig.sendWait(a, b, 1, pattern(40), reliable()) == Status::Ok);
+    rig.net.skipDays(30);
+    rig.reboot(a, testKey());
+    CHECK(rig.sendWait(a, b, 1, pattern(41), reliable()) == Status::Ok);
+    CHECK_EQ(inbox.messages.size(), 2u);
+}
+
+// The same for the one who answers challenges: its count of a challenger's
+// second must not come back to life weeks later.
+TEST(secure_challenges_are_answered_weeks_after_a_busy_second) {
+    SecureRig rig;
+    size_t a = rig.add(testKey()), b = rig.add(testKey());
+    for (uint8_t i = 0; i < 6; ++i) {
+        rig.net.inject(a, rig.net.mac(b), challengeFrame(static_cast<uint16_t>(500 + i), i));
+        rig.net.run(20);
+    }
+    CHECK_EQ(responsesTo(rig.net, a, rig.net.mac(b)), 4u);  // its limit for one second
+    rig.net.skipDays(30);
+    rig.net.inject(a, rig.net.mac(b), challengeFrame(600, 9));
+    rig.net.run(20);
+    CHECK_EQ(responsesTo(rig.net, a, rig.net.mac(b)), 5u);
+}

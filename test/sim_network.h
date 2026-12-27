@@ -256,6 +256,17 @@ public:
         for (uint32_t i = 0; i < ms; ++i) step();
     }
 
+    /// Lets `days` pass with one step in each: for what is remembered for
+    /// weeks, beyond the ms clock's half range.
+    void skipDays(uint32_t days) {
+        for (uint32_t i = 0; i < days; ++i) skip(24u * 3600 * 1000);
+    }
+    /// Lets `ms` pass in one step.
+    void skip(uint32_t ms) {
+        now_ += ms - 1;
+        step();
+    }
+
     bool runUntil(const std::function<bool()>& done, uint32_t maxMs = 10000) {
         for (uint32_t i = 0; i < maxMs; ++i) {
             if (done()) return true;

@@ -37,6 +37,12 @@ inline bool reached(uint32_t now, uint32_t deadline) {
     return static_cast<int32_t>(now - deadline) >= 0;
 }
 
+// Whether `ms` have passed since a time that nothing refreshes: unsigned, as a
+// signed age turns negative for weeks once it passes 2^31 ms.
+inline bool elapsed(uint32_t now, uint32_t since, uint32_t ms) {
+    return now - since >= ms;
+}
+
 void label(crypto::HmacSha256& h, const char* text) {
     h.update(reinterpret_cast<const uint8_t*>(text), strlen(text));
 }
@@ -256,7 +262,7 @@ Authenticator::Verdict Security::open(const Mac& src, uint8_t port, uint8_t flag
         counters_.replaysRejected++;
         return Verdict::Retry;
     }
-    if (p->verified && static_cast<int32_t>(now - p->verifiedAt) < static_cast<int32_t>(kFreshVerificationMs)) {
+    if (p->verified && !elapsed(now, p->verifiedAt, kFreshVerificationMs)) {
         // The sender just proved another epoch is its current one.
         counters_.replaysRejected++;
         return Verdict::Retry;
@@ -376,9 +382,9 @@ Security::Peer* Security::peer(const Mac& mac, bool create, uint32_t now) {
 
 void Security::challenge(Peer& p, uint32_t now) {
     if (p.challenging) {
-        if (!reached(now, p.challengeAt + kChallengeRetryMs)) return;
+        if (!elapsed(now, p.challengeAt, kChallengeRetryMs)) return;
         if (p.tries >= kChallengeTries) {
-            if (!reached(now, p.challengeAt + kChallengeBackoffMs)) return;
+            if (!elapsed(now, p.challengeAt, kChallengeBackoffMs)) return;
             p.tries = 0;
         }
     } else {
@@ -401,9 +407,9 @@ void Security::respond(const Mac& to, const uint8_t* nonce, uint32_t now) {
     Challenger* spare = nullptr;  // unused, or its second is over
     for (Challenger& x : challengers_) {
         if (x.used && x.mac == to) ch = &x;
-        if (!spare && (!x.used || reached(now, x.since + 1000))) spare = &x;
+        if (!spare && (!x.used || elapsed(now, x.since, 1000))) spare = &x;
     }
-    if (!ch || reached(now, ch->since + 1000)) {
+    if (!ch || elapsed(now, ch->since, 1000)) {
         if (!ch) ch = spare;
         if (!ch) return;  // eight others challenged us this second
         ch->mac = to;
