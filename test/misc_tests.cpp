@@ -346,3 +346,23 @@ TEST(heap_streams_survive_any_heap_size) {
     }
 }
 
+// A message held by a throttle can't go before the window is over: the engine
+// names that time, or the message's deadline, never "now". A poller asked to
+// come back at once would spin for as long as the message waits.
+TEST(throttled_message_names_no_immediate_deadline) {
+    sim::Network net{7};
+    size_t a = net.addNode(), b = net.addNode();
+    net.engine(a).throttle(net.mac(b), net.now() + 1000);
+    static const uint8_t data[2] = {9, 9};
+    Outcome out;
+    net.engine(a).send(net.mac(b), 1, data, 2, SendOptions(), out.handler(), net.now());
+    net.engine(a).tick(net.now());
+    CHECK(net.log.empty());  // held
+    Deadline d(net.now());
+    net.engine(a).nextTick(d);
+    CHECK(d.set());
+    CHECK_EQ(d.delay(), 1000u);
+    // And it goes when the window is over.
+    CHECK(net.runUntil([&] { return out.done; }, 1100));
+    CHECK(out.status == Status::Ok);
+}

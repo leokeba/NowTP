@@ -110,7 +110,8 @@ void Engine::tick(uint32_t now) {
 
 // What tick() checks, as times. Sending needs no tick while a frame is in
 // flight (its report pumps the next one) or nothing is pending, nor for a
-// destination whose next message waits for credit, until that expires.
+// destination whose next message waits for credit or is throttled, until
+// that expires.
 void Engine::nextTick(Deadline& d) const {
     if (inflight_.active) d.at(inflight_.deadline);
     bool pending = controlCount_ > 0;
@@ -128,7 +129,11 @@ void Engine::nextTick(Deadline& d) const {
             d.at(until);
             continue;
         }
-        pending = true;
+        bool held = false;  // by a throttle still running, whose end is added below
+        for (size_t k = 0; k < kMaxThrottles; ++k) {
+            held = held || (throttleUsed_[k] && throttles_[k].dst == t->dst && !reached(d.now(), throttles_[k].retryAt));
+        }
+        if (!held) pending = true;
     }
     if (pending && !inflight_.active) d.at(linkBusy_ ? linkBusyUntil_ : d.now());
     for (const Backoff& b : backoffs_) d.at(b.retryAt);  // forgotten then, if idle
