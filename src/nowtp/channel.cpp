@@ -568,6 +568,8 @@ void ChannelFollower::tick(uint32_t now) {
     bool wanted = hadAnchor_ || config_.findAnchor;
     if (!free() || !wanted || settled()) {
         okSince_ = now;
+        // A time long past would look like the future after 2^31 ms.
+        if (reached(now, nextSearchAt_)) nextSearchAt_ = now;
         return;
     }
     if (reached(now, okSince_ + config_.searchAfterMs) && reached(now, nextSearchAt_)) {

@@ -1265,3 +1265,33 @@ TEST(channel_follower_nexttick_names_its_deadlines) {
         CHECK_EQ(rig.chan(node), 6);  // the tick joined it
     }
 }
+
+// A node content for longer than the ms clock's half range (24.8 days) still
+// searches when it has to: the earliest time of its next search dates from
+// start(), and must not come to look like the future.
+TEST(channel_searches_after_weeks_without_needing_to) {
+    sim::Network net{5};
+    size_t node = net.addNode();
+    sim::SimRadio& radio = net.node(node).radio;
+    radio.chan = 1;
+    Discovery disc(net.engine(node), DiscoveryConfig(), 250, [] { return 0u; });
+    ChannelConfig cc;
+    cc.findAnchor = true;
+    ChannelFollower fol(disc, radio, cc);
+    uint32_t now = net.now();
+    radio.channelLocked = true;  // its station is connected
+    fol.start(now);
+    for (int hour = 0; hour < 25 * 24; ++hour) {
+        now += 3600u * 1000;
+        fol.tick(now);
+    }
+    CHECK(!fol.searching());
+    radio.channelLocked = false;  // its access point is gone
+    Deadline d(now);
+    fol.nextTick(d);
+    CHECK(d.set());
+    CHECK_EQ(d.delay(), cc.searchAfterMs);
+    now += cc.searchAfterMs;
+    fol.tick(now);
+    CHECK(fol.searching());
+}
